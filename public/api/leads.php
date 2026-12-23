@@ -102,6 +102,7 @@ try {
         if (!$isClientMode) {
             $response['settings'] = lead_settings_for_admin($site['id']);
             $response['effective_ym_counter'] = lead_effective_ym_counter($site, lead_settings_raw($site['id']));
+            $response['yandex_oauth_client_id'] = (string)(app_config()['yandex_oauth_client_id'] ?? '');
         }
         respond_json(200, $response);
     }
@@ -159,6 +160,11 @@ try {
             $onlyIds = is_array($input['lead_ids'] ?? null) ? array_map('intval', $input['lead_ids']) : null;
             $syncResult = lead_sync_metrika($siteId, $onlyIds);
             respond_json(200, $syncResult);
+        }
+
+        if ($action === 'metrika_check') {
+            $check = lead_check_metrika_token($siteId);
+            respond_json($check['ok'] ? 200 : 400, $check);
         }
 
         if ($action === 'telegram_setup_webhook') {

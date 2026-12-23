@@ -9,4 +9,5 @@ return [
     // Per-site aggregate only: no visitor identifiers or IP addresses.
     'consent_retention_days' => max(365, (int)(getenv('METRIKA_CONSENT_RETENTION_DAYS') ?: 365)),
     'hits_per_minute' => max(1, (int)(getenv('METRIKA_HITS_PER_MINUTE') ?: 6000)),
+    'yandex_oauth_client_id' => trim((string)(getenv('METRIKA_YANDEX_OAUTH_CLIENT_ID') ?: '')),
 ];

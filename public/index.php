@@ -56,7 +56,7 @@ header { position:relative; margin:0 -36px; padding:50px 36px 32px; align-items:
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; transition-duration:.01ms!important; animation-duration:.01ms!important; } }
 </style>
 <script src="/admin-theme-neu.js" defer></script>
-<script src="/leads-admin.js?v=20261223d" defer></script>
+<script src="/leads-admin.js?v=20261223e" defer></script>
 </head>
 <body class="fc-app">
 <aside class="rail" aria-label="Разделы панели">
@@ -399,12 +399,32 @@ header { position:relative; margin:0 -36px; padding:50px 36px 32px; align-items:
             <label class="ld-field">Номер счётчика Метрики<input id="ld-ym-counter" inputmode="numeric" maxlength="15" placeholder="12345678"></label>
             <label class="ld-field">OAuth-токен (<span id="ld-ym-token-badge">Не задан</span>)<input id="ld-ym-token" type="password" autocomplete="new-password" placeholder="y0_AgAAAA..."></label>
           </div>
+          <div class="ld-btn-row">
+            <button type="button" class="ld-tbtn" id="ld-ym-get-token">Получить OAuth-токен ↗</button>
+            <button type="button" class="ld-tbtn" id="ld-ym-check-token">Проверить токен</button>
+          </div>
+          <p class="ld-help" id="ld-ym-check-status" role="status" aria-live="polite" hidden></p>
+          <details class="ld-visitor-more" id="ld-ym-oauth-helper">
+            <summary>Как получить OAuth-токен за 1 минуту (один раз на все сайты)</summary>
+            <div class="ld-guide" style="margin-top:8px;display:grid;gap:10px">
+              <div class="ld-help">
+                <b>Шаг 1.</b> Один раз создайте приложение на <a href="https://oauth.yandex.ru/client/new" target="_blank" rel="noopener noreferrer" style="color:var(--ld-info)">oauth.yandex.ru/client/new ↗</a>: выберите платформу <b>Веб-сервисы</b>, нажмите <b>«Подставить URL для разработки»</b> (<code>https://oauth.yandex.ru/verification_code</code>), в правах выберите <b>Яндекс.Метрика → Запись (metrika:write)</b> и <b>Чтение (metrika:read)</b>. Скопируйте <b>ClientID</b> приложения ниже (он сохранится в браузере для всех ваших сайтов).
+              </div>
+              <div class="ld-copy-row">
+                <input id="ld-ym-oauth-client-id" type="text" placeholder="Вставьте ClientID OAuth-приложения Яндекса">
+                <button type="button" class="ld-tbtn ld-tbtn-primary" id="ld-ym-open-oauth">Открыть Яндекс и получить токен ↗</button>
+              </div>
+              <div class="ld-help">
+                <b>Шаг 2.</b> Яндекс откроет страницу с готовым токеном <code>y0_...</code> — скопируйте его, вставьте в поле <b>«OAuth-токен»</b> выше и нажмите <b>«Сохранить настройки заявок»</b>.
+              </div>
+            </div>
+          </details>
           <label class="ld-check" id="ld-ym-token-clear-wrap" hidden><input type="checkbox" id="ld-ym-token-clear"><span><strong>Очистить сохранённый OAuth-токен</strong></span></label>
           <div class="ld-field-row2">
             <label class="ld-field">Цель качественной заявки<input id="ld-ym-qualified-goal" maxlength="128" value="qualified_lead" placeholder="qualified_lead"></label>
             <label class="ld-field">Цель некачественной (опционально)<input id="ld-ym-junk-goal" maxlength="128" placeholder="Оставьте пустым для стратегий"></label>
           </div>
-          <label class="ld-check"><input type="checkbox" id="ld-ym-auto-sync"><span><strong>Отправлять в Метрику сразу после оценки</strong><span>Если выключено — заявки копятся в очереди и уходят по кнопке «Отправить в Метрику» или по cron.</span></span></label>
+          <label class="ld-check"><input type="checkbox" id="ld-ym-auto-sync"><span><strong>Отправлять в Метрику сразу после оценки</strong><span>Если выключено — заявки копятся в очереди и уходят по кнопке «В Метрику» или по cron.</span></span></label>
           <p class="ld-help">Если у заявки нет <code>ClientID</code>, но есть <code>yclid</code>, выгрузка автоматически отправит её отдельным пакетом по <code>YCLID</code>.</p>
         </div>
 

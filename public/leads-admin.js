@@ -509,6 +509,35 @@
   }
 
   var lastSavedClientPassword = '';
+  var serverYandexClientId = '';
+  var YM_CLIENT_ID_KEY = 'clickshot:yandex-oauth-client-id';
+
+  function getYandexOAuthClientId() {
+    var input = q('#ld-ym-oauth-client-id');
+    var fromInput = input ? input.value.trim() : '';
+    if (fromInput) return fromInput;
+    if (serverYandexClientId) return serverYandexClientId;
+    try { return (localStorage.getItem(YM_CLIENT_ID_KEY) || '').trim(); } catch (_) { return ''; }
+  }
+
+  function openYandexOAuthFlow(clientId) {
+    var cid = (clientId || '').trim();
+    if (!cid) {
+      var helper = q('#ld-ym-oauth-helper');
+      if (helper) helper.open = true;
+      var inp = q('#ld-ym-oauth-client-id');
+      if (inp) inp.focus();
+      var st = q('#ld-ym-check-status');
+      if (st) {
+        st.hidden = false;
+        setStatus(st, 'Укажите ClientID вашего OAuth-приложения Яндекса ниже (создаётся один раз на все сайты).', '');
+      }
+      return;
+    }
+    try { localStorage.setItem(YM_CLIENT_ID_KEY, cid); } catch (_) {}
+    var url = 'https://oauth.yandex.ru/authorize?response_type=token&client_id=' + encodeURIComponent(cid);
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
 
   function generateReadablePassword() {
     var alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
@@ -615,6 +644,11 @@
       renderSummary(d.summary);
       renderPatterns(d.patterns || null);
       renderLeadsTable(d.leads);
+      if (d.yandex_oauth_client_id) serverYandexClientId = d.yandex_oauth_client_id;
+      var oauthCidInput = q('#ld-ym-oauth-client-id');
+      if (oauthCidInput && !oauthCidInput.value) {
+        oauthCidInput.value = getYandexOAuthClientId();
+      }
       renderLeadSettings(d.settings, d.effective_ym_counter || '');
     } catch (e) {
       if (seq !== requestSeq) return;
@@ -857,6 +891,50 @@
           setStatus(bar, e.message || 'Не удалось отправить в Метрику', 'error');
         } finally {
           syncBtn.disabled = false;
+        }
+      });
+    }
+
+    var ymGetBtn = q('#ld-ym-get-token');
+    if (ymGetBtn) {
+      ymGetBtn.addEventListener('click', function () {
+        openYandexOAuthFlow(getYandexOAuthClientId());
+      });
+    }
+
+    var ymOpenBtn = q('#ld-ym-open-oauth');
+    if (ymOpenBtn) {
+      ymOpenBtn.addEventListener('click', function () {
+        var inp = q('#ld-ym-oauth-client-id');
+        openYandexOAuthFlow(inp ? inp.value.trim() : '');
+      });
+    }
+
+    var ymCheckBtn = q('#ld-ym-check-token');
+    if (ymCheckBtn) {
+      ymCheckBtn.addEventListener('click', async function () {
+        var siteId = currentSiteId();
+        if (!siteId) return;
+        var st = q('#ld-ym-check-status');
+        if (st) st.hidden = false;
+        ymCheckBtn.disabled = true;
+        setStatus(st, 'Проверяем доступ к счётчику Яндекс.Метрики…', '');
+        try {
+          var r = await fetch('/api/leads.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ site: siteId, action: 'metrika_check' })
+          });
+          var d = await r.json();
+          if (!r.ok || !d.ok) throw new Error(d.error || 'Не удалось проверить токен');
+          var goalInfo = d.goal_found
+            ? 'цель «' + d.goal_name + '» найдена ✓'
+            : 'цель «' + d.goal_name + '» пока не найдена — создайте JS-цель с этим ID в Метрике';
+          setStatus(st, 'Токен работает ✓ Счётчик #' + d.counter_id + (d.counter_name ? ' («' + d.counter_name + '»)' : '') + ' · ' + goalInfo, 'ok');
+        } catch (e) {
+          setStatus(st, e.message || 'Ошибка проверки токена', 'error');
+        } finally {
+          ymCheckBtn.disabled = false;
         }
       });
     }

@@ -24,7 +24,17 @@ const mockServer = http.createServer((req, res) => {
     if (req.url.startsWith('/management/v1/counter/')) {
       ymRequests.push({ url: req.url, auth: req.headers.authorization || '', body });
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ uploading: { id: 'upload_' + ymRequests.length, status: 'UPLOADED' } }));
+      if (req.method === 'GET') {
+        res.end(JSON.stringify({
+          counter: {
+            id: 99887766,
+            name: 'Mock Counter',
+            goals: [{ id: 1, name: 'Качественная', conditions: [{ type: 'exact', url: 'qualified_lead' }] }],
+          },
+        }));
+      } else {
+        res.end(JSON.stringify({ uploading: { id: 'upload_' + ymRequests.length, status: 'UPLOADED' } }));
+      }
       return;
     }
     if (req.url.startsWith('/bot')) {
@@ -393,7 +403,17 @@ try {
   });
   assert.equal(l3Patch.json.lead.ym_sync_status, 'skipped');
 
-  // 7. Sync offline conversions to Yandex Metrika API (verify CLIENT_ID + YCLID batches & NO PII!).
+  // 7. Check Metrika token & Sync offline conversions to Yandex Metrika API (verify CLIENT_ID + YCLID batches & NO PII!).
+  const checkTokenRes = await api('/api/leads.php', {
+    method: 'POST',
+    admin: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site: 'lead_site', action: 'metrika_check' }),
+  });
+  assert.equal(checkTokenRes.status, 200);
+  assert.equal(checkTokenRes.json.ok, true);
+  assert.equal(checkTokenRes.json.goal_found, true);
+
   const syncRes = await api('/api/leads.php', {
     method: 'POST',
     admin: true,
@@ -403,7 +423,7 @@ try {
   assert.equal(syncRes.status, 200);
   assert.equal(syncRes.json.ok, true);
   assert.equal(syncRes.json.synced, 2);
-  assert.equal(ymRequests.length, 2);
+  assert.equal(ymRequests.length, 3);
 
   const cidReq = ymRequests.find(r => r.url.includes('client_id_type=CLIENT_ID'));
   const yclidReq = ymRequests.find(r => r.url.includes('client_id_type=YCLID'));

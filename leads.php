@@ -1711,6 +1711,66 @@ function lead_upload_metrika_batch(string $counterId, string $oauthToken, string
     return ['ok' => false, 'status' => $status, 'error' => mb_substr($message, 0, 400), 'upload_id' => ''];
 }
 
+function lead_check_metrika_token(string $siteId): array
+{
+    $site = site_by_id($siteId);
+    if (!$site) {
+        throw new InvalidArgumentException('Сайт не найден');
+    }
+    $settings = lead_settings_raw($siteId);
+    $counterId = lead_effective_ym_counter($site, $settings);
+    $token = $settings['ym_oauth_token'];
+    if ($counterId === '') {
+        throw new InvalidArgumentException('Укажите и сохраните номер счётчика Яндекс.Метрики');
+    }
+    if ($token === '') {
+        throw new InvalidArgumentException('Сначала сохраните OAuth-токен Яндекс.Метрики');
+    }
+
+    $url = lead_metrika_api_base() . '/management/v1/counter/' . rawurlencode($counterId) . '?field=goals';
+    $curl = curl_init($url);
+    curl_setopt_array($curl, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT => 12,
+        CURLOPT_HTTPHEADER => ['Authorization: OAuth ' . $token],
+    ]);
+    $body = curl_exec($curl);
+    $curlError = curl_error($curl);
+    $status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
+    curl_close($curl);
+
+    if ($body === false) {
+        return ['ok' => false, 'error' => 'Ошибка сети: ' . $curlError];
+    }
+    $decoded = json_decode($body, true);
+    if ($status < 200 || $status >= 300 || !is_array($decoded) || !isset($decoded['counter'])) {
+        $msg = (string)($decoded['message'] ?? $decoded['errors'][0]['message'] ?? ('HTTP ' . $status));
+        return ['ok' => false, 'error' => 'Яндекс.Метрика: ' . mb_substr($msg, 0, 300)];
+    }
+
+    $counter = $decoded['counter'];
+    $goalName = $settings['ym_qualified_goal'] ?: 'qualified_lead';
+    $hasGoal = false;
+    foreach (($counter['goals'] ?? []) as $g) {
+        if (!is_array($g)) continue;
+        foreach (($g['conditions'] ?? []) as $cond) {
+            if (($cond['url'] ?? '') === $goalName) {
+                $hasGoal = true;
+                break 2;
+            }
+        }
+    }
+
+    return [
+        'ok' => true,
+        'counter_id' => (string)($counter['id'] ?? $counterId),
+        'counter_name' => (string)($counter['name'] ?? $counter['site'] ?? ''),
+        'goal_name' => $goalName,
+        'goal_found' => $hasGoal,
+    ];
+}
+
 function lead_sync_metrika(string $siteId, ?array $onlyLeadIds = null): array
 {
     $site = site_by_id($siteId);
