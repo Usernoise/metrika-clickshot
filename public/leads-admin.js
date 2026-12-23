@@ -146,6 +146,7 @@
   function setStatus(el, text, tone) {
     if (!el) return;
     el.textContent = text || '';
+    if (el.id === 'ld-sync-bar') el.hidden = !text;
     el.classList.remove('is-ok', 'is-error');
     if (tone === 'ok') el.classList.add('is-ok');
     if (tone === 'error') el.classList.add('is-error');
@@ -202,7 +203,7 @@
     var syncBtn = q('#ld-sync-now');
     if (syncBtn) {
       var queueCount = Number(s.pending_sync || 0) + Number(s.error || 0);
-      syncBtn.textContent = queueCount > 0 ? 'Отправить в Метрику (' + queueCount + ')' : 'Отправить в Метрику';
+      syncBtn.textContent = queueCount > 0 ? 'В Метрику (' + queueCount + ')' : 'В Метрику';
     }
   }
 
@@ -339,33 +340,52 @@
     return '<span class="ld-badge is-none">Метрика: —</span>';
   }
 
+  function shortPageLabel(url) {
+    if (!url) return '';
+    try {
+      var u = new URL(url);
+      return u.pathname === '/' ? u.hostname : (u.hostname + u.pathname);
+    } catch (_) {
+      return url.replace(/^https?:\/\//i, '').split('?')[0];
+    }
+  }
+
   function renderVisitorBlock(lead) {
     var v = lead.visitor && typeof lead.visitor === 'object' ? lead.visitor : {};
     var parts = [];
 
     if (lead.risk_score > 0 || (lead.risk_flags && lead.risk_flags.length)) {
-      var flagsHtml = (lead.risk_flags || []).map(function (f) {
-        return '<span class="ld-risk-badge is-warn">' + esc(RISK_LABELS[f] || f) + '</span>';
-      }).join('');
-      parts.push('<div class="ld-risk-row"><span class="ld-risk-badge">⚠ Риск ' + Number(lead.risk_score || 0) + '/100</span>' + flagsHtml + '</div>');
+      var flagText = (lead.risk_flags || []).map(function (f) { return RISK_LABELS[f] || f; }).join(', ');
+      var isMed = Number(lead.risk_score || 0) < 40;
+      parts.push(
+        '<div class="ld-risk-strip' + (isMed ? ' is-medium' : '') + '">' +
+          '<span>⚠ Риск ' + Number(lead.risk_score || 0) + '/100</span>' +
+          (flagText ? '<span class="ld-risk-flags-txt">· ' + esc(flagText) + '</span>' : '') +
+        '</div>'
+      );
     }
 
-    var topPills = [];
+    var metaRows = [];
+    var netParts = [];
     if (lead.visitor_ip) {
-      topPills.push('<button type="button" class="ld-v-pill" data-pfield="ip" data-pval="' + esc(lead.visitor_ip) + '" title="Показать все заявки с этого IP">IP: ' + esc(lead.visitor_ip) + '</button>');
-      topPills.push('<a class="ld-v-ext" href="https://ipinfo.io/' + encodeURIComponent(lead.visitor_ip) + '" target="_blank" rel="noopener noreferrer" title="Проверить IP и провайдера">whois ↗</a>');
+      netParts.push('<button type="button" class="ld-v-link" data-pfield="ip" data-pval="' + esc(lead.visitor_ip) + '" title="Показать все заявки с этого IP">' + esc(lead.visitor_ip) + '</button>');
+      netParts.push('<a class="ld-v-ext" href="https://ipinfo.io/' + encodeURIComponent(lead.visitor_ip) + '" target="_blank" rel="noopener noreferrer" title="Проверить IP и провайдера">whois ↗</a>');
     }
     if (lead.fingerprint_hash) {
-      topPills.push('<button type="button" class="ld-v-pill" data-pfield="fingerprint" data-pval="' + esc(lead.fingerprint_hash) + '" title="Показать все заявки с этим отпечатком устройства">FP: ' + esc(lead.fingerprint_hash) + '</button>');
+      if (netParts.length) netParts.push('<span class="ld-v-sep">·</span>');
+      netParts.push('<button type="button" class="ld-v-link" data-pfield="fingerprint" data-pval="' + esc(lead.fingerprint_hash) + '" title="Показать все заявки с этим отпечатком">FP ' + esc(lead.fingerprint_hash) + '</button>');
     }
-    if (topPills.length) parts.push('<div class="ld-v-line">' + topPills.join('') + '</div>');
+    if (netParts.length) metaRows.push('<div class="ld-v-row">' + netParts.join('') + '</div>');
 
-    var techLine = [lead.browser, lead.os, lead.device].filter(Boolean);
-    if (techLine.length) {
-      parts.push('<div class="ld-v-line">' + techLine.map(function (x, idx) {
-        var f = idx === 0 ? 'browser' : (idx === 1 ? 'os' : 'device');
-        return '<button type="button" class="ld-v-pill" data-pfield="' + f + '" data-pval="' + esc(x) + '">' + esc(x) + '</button>';
-      }).join('') + '</div>');
+    var techItems = [
+      lead.browser ? ['browser', lead.browser] : null,
+      lead.os ? ['os', lead.os] : null,
+      lead.device ? ['device', lead.device] : null
+    ].filter(Boolean);
+    if (techItems.length) {
+      metaRows.push('<div class="ld-v-row">' + techItems.map(function (item) {
+        return '<button type="button" class="ld-v-link is-text" data-pfield="' + item[0] + '" data-pval="' + esc(item[1]) + '">' + esc(item[1]) + '</button>';
+      }).join('<span class="ld-v-sep">·</span>') + '</div>');
     }
 
     var envBits = [];
@@ -374,7 +394,19 @@
     if (lead.language) envBits.push(lead.language);
     if (lead.time_on_site !== null && lead.time_on_site !== undefined) envBits.push('на сайте ' + fmtSec(lead.time_on_site));
     if (v.key_strokes !== undefined && v.key_strokes !== null) envBits.push('клавиш: ' + v.key_strokes);
-    if (envBits.length) parts.push('<div class="ld-help">' + esc(envBits.join(' · ')) + '</div>');
+    if (envBits.length) {
+      metaRows.push('<div class="ld-v-sub">' + envBits.map(function (b) { return '<span>' + esc(b) + '</span>'; }).join('') + '</div>');
+    }
+    if (metaRows.length) parts.push('<div class="ld-v-meta">' + metaRows.join('') + '</div>');
+
+    var idLines = [];
+    if (lead.client_id) {
+      idLines.push('<button type="button" class="ld-id-line" data-copy="' + esc(lead.client_id) + '" title="Скопировать ClientID"><small>CID</small><code>' + esc(lead.client_id) + '</code></button>');
+    }
+    if (lead.yclid) {
+      idLines.push('<button type="button" class="ld-id-line" data-copy="' + esc(lead.yclid) + '" title="Скопировать yclid"><small>yclid</small><code>' + esc(lead.yclid) + '</code></button>');
+    }
+    if (idLines.length) parts.push('<div class="ld-id-list">' + idLines.join('') + '</div>');
 
     var kvRows = [];
     VISITOR_KV_LABELS.forEach(function (pair) {
@@ -386,82 +418,78 @@
       kvRows.push('<div><span>' + esc(pair[1]) + '</span><b>' + esc(val) + '</b></div>');
     });
 
-    if (kvRows.length) {
-      parts.push('<details class="ld-visitor-more"><summary>Все техданные о посетителе (' + kvRows.length + ')</summary><div class="ld-visitor-kv">' + kvRows.join('') + '</div></details>');
+    parts.push(
+      '<div class="ld-v-foot">' +
+        syncBadgeHtml(lead) +
+        (kvRows.length ? '<details class="ld-visitor-more"><summary>Все техданные (' + kvRows.length + ')</summary><div class="ld-visitor-kv">' + kvRows.join('') + '</div></details>' : '') +
+      '</div>'
+    );
+
+    if (lead.ym_sync_error && lead.ym_sync_status === 'error') {
+      parts.push('<div class="ld-help" style="color:var(--ld-bad)">' + esc(lead.ym_sync_error) + '</div>');
     }
 
-    return parts.length ? '<div class="ld-visitor-summary">' + parts.join('') + '</div>' : '';
+    return '<div class="ld-visitor-col">' + parts.join('') + '</div>';
   }
 
   function renderLeadRow(lead) {
     var rowClass = lead.status === 'qualified' ? 'ld-row-qualified' : (lead.status === 'junk' ? 'ld-row-junk' : '');
     var utmParts = [lead.utm_source, lead.utm_medium, lead.utm_campaign].filter(Boolean);
     var fields = lead.fields && typeof lead.fields === 'object' ? lead.fields : {};
-    var fieldEntries = Object.entries(fields);
 
-    var fieldsHtml = fieldEntries.length
-      ? '<div class="ld-fields-list">' + fieldEntries.map(function (pair) {
+    // Keep all captured fields visible, skipping exact duplicates of contact_name/phone/email already shown in header.
+    var headerValues = new Set([lead.contact_name, lead.contact_phone, lead.contact_email].filter(Boolean).map(function (s) { return String(s).trim().toLowerCase(); }));
+    var extraEntries = Object.entries(fields).filter(function (pair) {
+      return !headerValues.has(String(pair[1] || '').trim().toLowerCase());
+    });
+    var displayEntries = extraEntries.length ? extraEntries : (!lead.contact_name && !lead.contact_phone && !lead.contact_email ? Object.entries(fields) : []);
+
+    var fieldsHtml = displayEntries.length
+      ? '<div class="ld-fields-list">' + displayEntries.map(function (pair) {
           return '<div class="ld-field-row"><span class="ld-field-k">' + esc(pair[0]) + '</span><span class="ld-field-v">' + esc(pair[1]) + '</span></div>';
         }).join('') + '</div>'
-      : '<div class="ld-help">Поля не переданы</div>';
+      : '';
 
     var contactHead = '';
     if (lead.contact_name || lead.contact_phone || lead.contact_email) {
       contactHead = '<div class="ld-contact-head">' +
-        (lead.contact_name ? '<span class="ld-contact-name">' + esc(lead.contact_name) + '</span>' : '') +
-        (lead.contact_phone ? '<a class="ld-contact-phone" href="tel:' + esc(lead.contact_phone.replace(/[^\d+]/g, '')) + '">' + esc(lead.contact_phone) + '</a>' : '') +
-        (lead.contact_email ? '<a class="ld-contact-email" href="mailto:' + esc(lead.contact_email) + '">' + esc(lead.contact_email) + '</a>' : '') +
+        (lead.contact_name ? '<div class="ld-contact-name">' + esc(lead.contact_name) + '</div>' : '') +
+        ((lead.contact_phone || lead.contact_email)
+          ? '<div class="ld-contact-row">' +
+              (lead.contact_phone ? '<a class="ld-contact-phone" href="tel:' + esc(lead.contact_phone.replace(/[^\d+]/g, '')) + '">' + esc(lead.contact_phone) + '</a>' : '') +
+              (lead.contact_email ? '<a class="ld-contact-email" href="mailto:' + esc(lead.contact_email) + '">' + esc(lead.contact_email) + '</a>' : '') +
+            '</div>'
+          : '') +
         '</div>';
     }
 
-    var pageLink = '';
-    if (lead.page_url) {
-      var shortUrl = lead.page_url.replace(/^https?:\/\//i, '');
-      pageLink = '<a class="ld-meta-url" href="' + esc(lead.page_url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(lead.page_url) + '">' + esc(shortUrl) + '</a>';
-    }
-
-    var idsHtml = '<div class="ld-ids">' +
-      renderVisitorBlock(lead) +
-      (lead.client_id
-        ? '<button type="button" class="ld-id-chip" data-copy="' + esc(lead.client_id) + '" title="Нажмите, чтобы скопировать ClientID"><small>ClientID</small><code>' + esc(lead.client_id) + '</code></button>'
-        : '<div class="ld-help">ClientID: не пойман</div>') +
-      (lead.yclid
-        ? '<button type="button" class="ld-id-chip" data-copy="' + esc(lead.yclid) + '" title="Нажмите, чтобы скопировать yclid"><small>yclid</small><code>' + esc(lead.yclid) + '</code></button>'
-        : '<div class="ld-help">yclid: —</div>') +
-      syncBadgeHtml(lead) +
-      (lead.ym_sync_error && lead.ym_sync_status === 'error'
-        ? '<div class="ld-help" style="color:var(--ld-bad)">' + esc(lead.ym_sync_error) + '</div>'
-        : '') +
-      '</div>';
+    var pageLink = lead.page_url
+      ? '<a class="ld-meta-url" href="' + esc(lead.page_url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(lead.page_url) + '">' + esc(shortPageLabel(lead.page_url)) + '</a>'
+      : '';
 
     var priceVal = lead.price !== null && lead.price !== undefined ? String(lead.price) : '';
 
     return '<tr class="' + rowClass + '" data-lead-id="' + lead.id + '">' +
       '<td>' +
-        '<div class="ld-meta-date">' + esc(fmtDate(lead.created_at)) + '</div>' +
-        '<div class="ld-meta-id">#' + lead.id + ' · ' + esc(lead.source_type || 'form') + '</div>' +
+        '<div class="ld-meta-top"><span class="ld-meta-date">' + esc(fmtDate(lead.created_at)) + '</span><span class="ld-meta-id">#' + lead.id + '</span></div>' +
         (lead.form_name ? '<div class="ld-meta-form">' + esc(lead.form_name) + '</div>' : '') +
         pageLink +
-        (utmParts.length ? '<div class="ld-tags"><span class="ld-tag" title="' + esc(utmParts.join(' / ')) + '">' + esc(utmParts.join(' / ')) + '</span></div>' : '') +
+        (utmParts.length ? '<div class="ld-meta-utm" title="' + esc(utmParts.join(' / ')) + '">' + esc(utmParts.join(' / ')) + '</div>' : '') +
       '</td>' +
       '<td>' + contactHead + fieldsHtml + '</td>' +
-      '<td>' + idsHtml + '</td>' +
+      '<td>' + renderVisitorBlock(lead) + '</td>' +
       '<td><div class="ld-actions-col">' +
         '<div class="ld-quality-btns">' +
           '<button type="button" class="ld-qbtn is-good' + (lead.status === 'qualified' ? ' is-active' : '') + '" data-lead-status="qualified">✓ Качественная</button>' +
           '<button type="button" class="ld-qbtn is-bad' + (lead.status === 'junk' ? ' is-active' : '') + '" data-lead-status="junk">✕ Некачественная</button>' +
         '</div>' +
-        '<div class="ld-inline-row">' +
+        '<textarea class="ld-comment-input" data-lead-comment rows="2" placeholder="Комментарий…">' + esc(lead.comment || '') + '</textarea>' +
+        '<div class="ld-action-bar">' +
           '<input type="number" step="0.01" min="0" class="ld-price-input" data-lead-price placeholder="Сумма, ₽" value="' + esc(priceVal) + '">' +
-          '<textarea class="ld-comment-input" data-lead-comment rows="2" placeholder="Комментарий клиента...">' + esc(lead.comment || '') + '</textarea>' +
+          '<button type="button" class="ld-btn-sm" data-lead-save>Сохранить</button>' +
+          '<button type="button" class="ld-btn-sm is-danger" data-lead-delete title="Удалить заявку" aria-label="Удалить заявку">✕</button>' +
         '</div>' +
-        '<div class="ld-row-foot">' +
-          '<span class="ld-save-note" data-lead-note></span>' +
-          '<div class="ld-row-btns">' +
-            '<button type="button" class="ld-btn-sm" data-lead-save>Сохранить</button>' +
-            '<button type="button" class="ld-btn-sm is-danger" data-lead-delete title="Удалить заявку">Удалить</button>' +
-          '</div>' +
-        '</div>' +
+        '<div class="ld-save-note" data-lead-note></div>' +
       '</div></td>' +
     '</tr>';
   }

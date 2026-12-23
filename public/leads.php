@@ -144,7 +144,7 @@ $apiAuthQuery = $authByToken
 <meta name="robots" content="noindex,nofollow">
 <title>Заявки — <?= e($siteName) ?></title>
 <link rel="stylesheet" href="/admin-theme-neu.css">
-<link rel="stylesheet" href="/leads-admin.css?v=20261223b">
+<link rel="stylesheet" href="/leads-admin.css?v=20261223d">
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Geologica:wght@500;600;700&family=JetBrains+Mono:wght@400;500&family=Onest:wght@400;500;600&display=swap');
 :root{--font:'Onest',sans-serif;--mono:'JetBrains Mono',monospace;--display:'Geologica',sans-serif}
@@ -155,7 +155,7 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
 .cp-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .cp-badge{display:inline-flex;align-items:center;gap:8px;padding:7px 13px;border-radius:999px;background:var(--neu-surface,#e6e9f0);box-shadow:var(--neu-inset-sm);font:500 11px var(--mono);color:var(--neu-ink)}
 .cp-dot{width:8px;height:8px;border-radius:50%;background:var(--neu-teal,#3ec9a7)}
-.fc-btn{border-radius:12px;padding:8px 14px;border:0;font:600 12px var(--font);cursor:pointer;background:var(--neu-surface);color:var(--neu-ink);box-shadow:var(--neu-raised-sm)}
+.fc-btn{border-radius:10px;height:34px;padding:0 14px;border:0;font:600 12px var(--font);cursor:pointer;background:var(--neu-surface);color:var(--neu-ink,#3b4256);box-shadow:var(--neu-raised-sm)}
 .fc-btn:hover{color:var(--neu-accent)}
 </style>
 </head>
@@ -211,27 +211,29 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
 
   <section class="ld-card">
     <div class="ld-toolbar">
-      <div class="ld-filters" role="group" aria-label="Фильтр по статусу">
-        <button type="button" class="ld-filter-btn is-active" data-filter="">Все</button>
-        <button type="button" class="ld-filter-btn" data-filter="new">Новые</button>
-        <button type="button" class="ld-filter-btn" data-filter="qualified">Качественные</button>
-        <button type="button" class="ld-filter-btn" data-filter="junk">Некачественные</button>
+      <div class="ld-toolbar-left">
+        <div class="ld-segmented" role="group" aria-label="Фильтр по статусу">
+          <button type="button" class="ld-filter-btn is-active" data-filter="">Все</button>
+          <button type="button" class="ld-filter-btn" data-filter="new">Новые</button>
+          <button type="button" class="ld-filter-btn" data-filter="qualified">Качественные</button>
+          <button type="button" class="ld-filter-btn" data-filter="junk">Некачественные</button>
+        </div>
         <span class="ld-active-chip" id="cp-active-pattern" hidden></span>
       </div>
       <div class="ld-toolbar-right">
-        <input type="search" id="cp-search" class="ld-search" placeholder="Поиск: ФИО, телефон, IP, браузер, комментарий...">
-        <button type="button" class="fc-btn" id="cp-reload">Обновить</button>
+        <input type="search" id="cp-search" class="ld-search" placeholder="Поиск: имя, телефон, IP, комментарий…">
+        <button type="button" class="ld-tbtn ld-tbtn-icon" id="cp-reload" title="Обновить список" aria-label="Обновить">↻</button>
       </div>
     </div>
-    <div class="ld-sync-bar" id="cp-status" role="status" aria-live="polite">Нажмите «Качественная» или «Некачественная» напротив заявки. При необходимости укажите сумму и комментарий.</div>
+    <div class="ld-sync-bar" id="cp-status" role="status" aria-live="polite" hidden></div>
     <div class="ld-table-wrap">
       <table class="ld-table">
         <thead>
           <tr>
-            <th>Дата / источник</th>
-            <th>Контакты и все поля формы</th>
-            <th>Посетитель, техданные и ID</th>
-            <th>Оценка качества, сумма и комментарий</th>
+            <th class="ld-col-meta">Дата / источник</th>
+            <th class="ld-col-lead">Заявка и поля формы</th>
+            <th class="ld-col-visitor">Посетитель и Метрика</th>
+            <th class="ld-col-actions">Оценка и комментарий</th>
           </tr>
         </thead>
         <tbody id="cp-tbody"></tbody>
@@ -392,20 +394,36 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
     return '<span class="ld-badge is-none">Метрика: —</span>';
   }
 
+  function shortPage(url) {
+    if (!url) return '';
+    try { var u = new URL(url); return u.pathname === '/' ? u.hostname : (u.hostname + u.pathname); }
+    catch (_) { return url.replace(/^https?:\/\//i, '').split('?')[0]; }
+  }
+
   function visitorHtml(lead) {
     var v = lead.visitor || {}, parts = [];
     if (lead.risk_score > 0 || (lead.risk_flags && lead.risk_flags.length)) {
-      var fl = (lead.risk_flags || []).map(function (f) { return '<span class="ld-risk-badge is-warn">' + esc(RISK_LABELS[f] || f) + '</span>'; }).join('');
-      parts.push('<div class="ld-risk-row"><span class="ld-risk-badge">⚠ Риск ' + Number(lead.risk_score || 0) + '/100</span>' + fl + '</div>');
+      var ft = (lead.risk_flags || []).map(function (f) { return RISK_LABELS[f] || f; }).join(', ');
+      parts.push('<div class="ld-risk-strip' + (Number(lead.risk_score || 0) < 40 ? ' is-medium' : '') + '"><span>⚠ Риск ' + Number(lead.risk_score || 0) + '/100</span>' + (ft ? '<span class="ld-risk-flags-txt">· ' + esc(ft) + '</span>' : '') + '</div>');
     }
-    var pills = [];
-    if (lead.visitor_ip) pills.push('<button type="button" class="ld-v-pill" data-pfield="ip" data-pval="' + esc(lead.visitor_ip) + '">IP: ' + esc(lead.visitor_ip) + '</button>');
-    if (lead.fingerprint_hash) pills.push('<button type="button" class="ld-v-pill" data-pfield="fingerprint" data-pval="' + esc(lead.fingerprint_hash) + '">FP: ' + esc(lead.fingerprint_hash) + '</button>');
-    if (pills.length) parts.push('<div class="ld-v-line">' + pills.join('') + '</div>');
+    var metaRows = [], net = [];
+    if (lead.visitor_ip) net.push('<button type="button" class="ld-v-link" data-pfield="ip" data-pval="' + esc(lead.visitor_ip) + '">' + esc(lead.visitor_ip) + '</button>');
+    if (lead.fingerprint_hash) {
+      if (net.length) net.push('<span class="ld-v-sep">·</span>');
+      net.push('<button type="button" class="ld-v-link" data-pfield="fingerprint" data-pval="' + esc(lead.fingerprint_hash) + '">FP ' + esc(lead.fingerprint_hash) + '</button>');
+    }
+    if (net.length) metaRows.push('<div class="ld-v-row">' + net.join('') + '</div>');
     var tech = [lead.browser, lead.os, lead.device].filter(Boolean);
-    if (tech.length) parts.push('<div class="ld-help">' + esc(tech.join(' · ')) + '</div>');
+    if (tech.length) metaRows.push('<div class="ld-v-row">' + tech.map(function (t) { return '<span>' + esc(t) + '</span>'; }).join('<span class="ld-v-sep">·</span>') + '</div>');
     var env = [lead.screen_res, lead.timezone, lead.time_on_site !== null && lead.time_on_site !== undefined ? 'на сайте ' + fmtSec(lead.time_on_site) : ''].filter(Boolean);
-    if (env.length) parts.push('<div class="ld-help">' + esc(env.join(' · ')) + '</div>');
+    if (env.length) metaRows.push('<div class="ld-v-sub">' + env.map(function (b) { return '<span>' + esc(b) + '</span>'; }).join('') + '</div>');
+    if (metaRows.length) parts.push('<div class="ld-v-meta">' + metaRows.join('') + '</div>');
+
+    var ids = [];
+    if (lead.client_id) ids.push('<button type="button" class="ld-id-line" data-copy="' + esc(lead.client_id) + '"><small>CID</small><code>' + esc(lead.client_id) + '</code></button>');
+    if (lead.yclid) ids.push('<button type="button" class="ld-id-line" data-copy="' + esc(lead.yclid) + '"><small>yclid</small><code>' + esc(lead.yclid) + '</code></button>');
+    if (ids.length) parts.push('<div class="ld-id-list">' + ids.join('') + '</div>');
+
     var kv = [];
     VISITOR_KV.forEach(function (pair) {
       var val = v[pair[0]];
@@ -414,54 +432,55 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
       if (typeof val === 'boolean') val = val ? 'Да' : 'Нет';
       kv.push('<div><span>' + esc(pair[1]) + '</span><b>' + esc(val) + '</b></div>');
     });
-    if (kv.length) parts.push('<details class="ld-visitor-more"><summary>Все техданные (' + kv.length + ')</summary><div class="ld-visitor-kv">' + kv.join('') + '</div></details>');
-    return parts.length ? '<div class="ld-visitor-summary">' + parts.join('') + '</div>' : '';
+    parts.push('<div class="ld-v-foot">' + syncBadge(lead) + (kv.length ? '<details class="ld-visitor-more"><summary>Все техданные (' + kv.length + ')</summary><div class="ld-visitor-kv">' + kv.join('') + '</div></details>' : '') + '</div>');
+    return '<div class="ld-visitor-col">' + parts.join('') + '</div>';
   }
 
   function rowHtml(lead) {
     var rowClass = lead.status === 'qualified' ? 'ld-row-qualified' : (lead.status === 'junk' ? 'ld-row-junk' : '');
     var utm = [lead.utm_source, lead.utm_medium, lead.utm_campaign].filter(Boolean);
-    var entries = Object.entries(lead.fields || {});
+    var headSet = new Set([lead.contact_name, lead.contact_phone, lead.contact_email].filter(Boolean).map(function (s) { return String(s).trim().toLowerCase(); }));
+    var extra = Object.entries(lead.fields || {}).filter(function (p) { return !headSet.has(String(p[1] || '').trim().toLowerCase()); });
+    var entries = extra.length ? extra : (!lead.contact_name && !lead.contact_phone && !lead.contact_email ? Object.entries(lead.fields || {}) : []);
     var fieldsHtml = entries.length
       ? '<div class="ld-fields-list">' + entries.map(function (p) { return '<div class="ld-field-row"><span class="ld-field-k">' + esc(p[0]) + '</span><span class="ld-field-v">' + esc(p[1]) + '</span></div>'; }).join('') + '</div>'
-      : '<div class="ld-help">Поля не переданы</div>';
+      : '';
     var contactHead = (lead.contact_name || lead.contact_phone || lead.contact_email)
       ? '<div class="ld-contact-head">' +
-          (lead.contact_name ? '<span class="ld-contact-name">' + esc(lead.contact_name) + '</span>' : '') +
-          (lead.contact_phone ? '<a class="ld-contact-phone" href="tel:' + esc(lead.contact_phone.replace(/[^\d+]/g, '')) + '">' + esc(lead.contact_phone) + '</a>' : '') +
-          (lead.contact_email ? '<a class="ld-contact-email" href="mailto:' + esc(lead.contact_email) + '">' + esc(lead.contact_email) + '</a>' : '') +
+          (lead.contact_name ? '<div class="ld-contact-name">' + esc(lead.contact_name) + '</div>' : '') +
+          ((lead.contact_phone || lead.contact_email)
+            ? '<div class="ld-contact-row">' +
+                (lead.contact_phone ? '<a class="ld-contact-phone" href="tel:' + esc(lead.contact_phone.replace(/[^\d+]/g, '')) + '">' + esc(lead.contact_phone) + '</a>' : '') +
+                (lead.contact_email ? '<a class="ld-contact-email" href="mailto:' + esc(lead.contact_email) + '">' + esc(lead.contact_email) + '</a>' : '') +
+              '</div>'
+            : '') +
         '</div>'
       : '';
     var pageLink = lead.page_url
-      ? '<a class="ld-meta-url" href="' + esc(lead.page_url) + '" target="_blank" rel="noopener noreferrer">' + esc(lead.page_url.replace(/^https?:\/\//i, '')) + '</a>'
+      ? '<a class="ld-meta-url" href="' + esc(lead.page_url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(lead.page_url) + '">' + esc(shortPage(lead.page_url)) + '</a>'
       : '';
     var priceVal = lead.price !== null && lead.price !== undefined ? String(lead.price) : '';
 
     return '<tr class="' + rowClass + '" data-lead-id="' + lead.id + '">' +
       '<td>' +
-        '<div class="ld-meta-date">' + esc(fmtDate(lead.created_at)) + '</div>' +
-        '<div class="ld-meta-id">#' + lead.id + '</div>' +
+        '<div class="ld-meta-top"><span class="ld-meta-date">' + esc(fmtDate(lead.created_at)) + '</span><span class="ld-meta-id">#' + lead.id + '</span></div>' +
         (lead.form_name ? '<div class="ld-meta-form">' + esc(lead.form_name) + '</div>' : '') +
         pageLink +
-        (utm.length ? '<div class="ld-tags"><span class="ld-tag">' + esc(utm.join(' / ')) + '</span></div>' : '') +
+        (utm.length ? '<div class="ld-meta-utm" title="' + esc(utm.join(' / ')) + '">' + esc(utm.join(' / ')) + '</div>' : '') +
       '</td>' +
       '<td>' + contactHead + fieldsHtml + '</td>' +
-      '<td><div class="ld-ids">' +
-        visitorHtml(lead) +
-        (lead.client_id ? '<button type="button" class="ld-id-chip" data-copy="' + esc(lead.client_id) + '"><small>ClientID</small><code>' + esc(lead.client_id) + '</code></button>' : '<div class="ld-help">ClientID: —</div>') +
-        (lead.yclid ? '<button type="button" class="ld-id-chip" data-copy="' + esc(lead.yclid) + '"><small>yclid</small><code>' + esc(lead.yclid) + '</code></button>' : '<div class="ld-help">yclid: —</div>') +
-        syncBadge(lead) +
-      '</div></td>' +
+      '<td>' + visitorHtml(lead) + '</td>' +
       '<td><div class="ld-actions-col">' +
         '<div class="ld-quality-btns">' +
           '<button type="button" class="ld-qbtn is-good' + (lead.status === 'qualified' ? ' is-active' : '') + '" data-status="qualified">✓ Качественная</button>' +
           '<button type="button" class="ld-qbtn is-bad' + (lead.status === 'junk' ? ' is-active' : '') + '" data-status="junk">✕ Некачественная</button>' +
         '</div>' +
-        '<div class="ld-inline-row">' +
+        '<textarea class="ld-comment-input" data-comment rows="2" placeholder="Ваш комментарий…">' + esc(lead.comment || '') + '</textarea>' +
+        '<div class="ld-action-bar">' +
           '<input type="number" step="0.01" min="0" class="ld-price-input" data-price placeholder="Сумма, ₽" value="' + esc(priceVal) + '">' +
-          '<textarea class="ld-comment-input" data-comment rows="2" placeholder="Ваш комментарий...">' + esc(lead.comment || '') + '</textarea>' +
+          '<button type="button" class="ld-btn-sm" data-save>Сохранить</button>' +
         '</div>' +
-        '<div class="ld-row-foot"><span class="ld-save-note" data-note></span><button type="button" class="ld-btn-sm" data-save>Сохранить</button></div>' +
+        '<div class="ld-save-note" data-note></div>' +
       '</div></td>' +
     '</tr>';
   }
