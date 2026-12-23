@@ -72,6 +72,8 @@ try {
         $result = leads_list($site['id'], [
             'status' => (string)($_GET['status'] ?? ''),
             'q' => (string)($_GET['q'] ?? ''),
+            'filter_field' => (string)($_GET['filter_field'] ?? ''),
+            'filter_value' => (string)($_GET['filter_value'] ?? ''),
             'limit' => (int)($_GET['limit'] ?? 200),
             'offset' => (int)($_GET['offset'] ?? 0),
         ]);
@@ -83,6 +85,8 @@ try {
             'summary' => $result['summary'],
         ];
         if (!$isClientMode) {
+            $patternScope = (string)($_GET['pattern_scope'] ?? 'all');
+            $response['patterns'] = leads_patterns($site['id'], $patternScope);
             $response['settings'] = lead_settings_for_admin($site['id']);
             $response['effective_ym_counter'] = lead_effective_ym_counter($site, lead_settings_raw($site['id']));
         }

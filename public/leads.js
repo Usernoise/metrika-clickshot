@@ -15,12 +15,157 @@
 
   const YCLID_KEY = `clickshot:yclid:${siteId}`;
   const UTM_KEY = `clickshot:utm:${siteId}`;
+  const SESSION_KEY = `clickshot:lead-session:${siteId}`;
   const TTL_MS = 90 * 24 * 60 * 60 * 1000;
   const UTM_NAMES = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
 
   let cachedClientId = "";
+  let cachedGpu = null;
+  const pageLoadedAt = Date.now();
   const recentFingerprints = new Map();
   const pendingSnapshots = new WeakMap();
+
+  const behavior = {
+    mouseMoves: 0,
+    scrollEvents: 0,
+    maxScrollPct: 0,
+    keyStrokes: 0,
+    touchEvents: 0,
+    lastMouseTs: 0,
+    lastScrollTs: 0,
+  };
+
+  const initSession = () => {
+    const now = Date.now();
+    let sess = { startedAt: now, pages: 1, landingUrl: String(location.href || "").slice(0, 2048), lastUrl: String(location.href || "") };
+    try {
+      const raw = sessionStorage.getItem(SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && Number(parsed.startedAt) > 0) {
+          sess = parsed;
+          if (sess.lastUrl !== location.href) {
+            sess.pages = Math.min(999, (Number(sess.pages) || 1) + 1);
+            sess.lastUrl = String(location.href || "");
+          }
+        }
+      }
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(sess));
+    } catch (_) {}
+    return sess;
+  };
+  let sessionMeta = initSession();
+
+  const readWebGLInfo = () => {
+    if (cachedGpu !== null) return cachedGpu;
+    cachedGpu = { vendor: "", renderer: "" };
+    try {
+      if (typeof document.createElement !== "function") return cachedGpu;
+      const canvas = document.createElement("canvas");
+      if (!canvas || typeof canvas.getContext !== "function") return cachedGpu;
+      const gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+      if (!gl) return cachedGpu;
+      const dbg = gl.getExtension("WEBGL_debug_renderer_info");
+      if (dbg) {
+        cachedGpu.vendor = String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) || "").slice(0, 160);
+        cachedGpu.renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || "").slice(0, 240);
+      } else {
+        cachedGpu.vendor = String(gl.getParameter(gl.VENDOR) || "").slice(0, 160);
+        cachedGpu.renderer = String(gl.getParameter(gl.RENDERER) || "").slice(0, 240);
+      }
+      const lose = gl.getExtension("WEBGL_lose_context");
+      if (lose && typeof lose.loseContext === "function") lose.loseContext();
+    } catch (_) {}
+    return cachedGpu;
+  };
+
+  const collectVisitorTelemetry = () => {
+    const now = Date.now();
+    const gpu = readWebGLInfo();
+    let tz = "";
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    } catch (_) {}
+    const nav = typeof navigator !== "undefined" ? navigator : {};
+    const scr = typeof screen !== "undefined" ? screen : {};
+    const conn = nav.connection || nav.mozConnection || nav.webkitConnection || null;
+    let slidePassed = null;
+    try {
+      if (window.ClickShotConsent && typeof window.ClickShotConsent.getState === "function") {
+        const st = window.ClickShotConsent.getState();
+        slidePassed = !!(st && (st.analytics || st.decided));
+      } else if (typeof localStorage !== "undefined") {
+        const scRaw = localStorage.getItem(`clickshot:cookie-choice:${siteId}`);
+        if (scRaw) slidePassed = true;
+      }
+    } catch (_) {}
+
+    const out = {
+      language: String(nav.language || ""),
+      languages: Array.isArray(nav.languages) ? nav.languages.slice(0, 8).map(String) : [],
+      timezone: String(tz),
+      tz_offset: new Date().getTimezoneOffset(),
+      screen_w: Number(scr.width || 0) || null,
+      screen_h: Number(scr.height || 0) || null,
+      viewport_w: Number(window.innerWidth || 0) || null,
+      viewport_h: Number(window.innerHeight || 0) || null,
+      dpr: typeof window.devicePixelRatio === "number" ? window.devicePixelRatio : null,
+      color_depth: Number(scr.colorDepth || 0) || null,
+      platform: String((nav.userAgentData && nav.userAgentData.platform) || nav.platform || ""),
+      cpu_cores: typeof nav.hardwareConcurrency === "number" ? nav.hardwareConcurrency : null,
+      ram_gb: typeof nav.deviceMemory === "number" ? nav.deviceMemory : null,
+      touch_points: typeof nav.maxTouchPoints === "number" ? nav.maxTouchPoints : null,
+      plugins_count: nav.plugins ? Number(nav.plugins.length || 0) : null,
+      cookie_enabled: typeof nav.cookieEnabled === "boolean" ? nav.cookieEnabled : null,
+      do_not_track: String(nav.doNotTrack || window.doNotTrack || ""),
+      webdriver: !!nav.webdriver,
+      gpu_vendor: gpu.vendor,
+      gpu_renderer: gpu.renderer,
+      connection_type: conn && conn.effectiveType ? String(conn.effectiveType) : "",
+      connection_rtt: conn && typeof conn.rtt === "number" ? conn.rtt : null,
+      connection_downlink: conn && typeof conn.downlink === "number" ? conn.downlink : null,
+      time_on_site: Math.max(0, Math.round((now - Number(sessionMeta.startedAt || pageLoadedAt)) / 1000)),
+      time_on_page: Math.max(0, Math.round((now - pageLoadedAt) / 1000)),
+      pages_viewed: Number(sessionMeta.pages || 1),
+      landing_url: String(sessionMeta.landingUrl || ""),
+      mouse_moves: behavior.mouseMoves,
+      scroll_events: behavior.scrollEvents,
+      max_scroll_pct: behavior.maxScrollPct,
+      key_strokes: behavior.keyStrokes,
+      touch_events: behavior.touchEvents,
+      slide_cookie_passed: slidePassed,
+    };
+    return out;
+  };
+
+  // Lightweight passive behavioral listeners for anti-fraud signals.
+  try {
+    document.addEventListener("mousemove", () => {
+      const now = Date.now();
+      if (now - behavior.lastMouseTs >= 100) {
+        behavior.lastMouseTs = now;
+        behavior.mouseMoves++;
+      }
+    }, { passive: true });
+    document.addEventListener("touchstart", () => {
+      behavior.touchEvents++;
+    }, { passive: true });
+    document.addEventListener("keydown", () => {
+      behavior.keyStrokes++;
+    }, { passive: true });
+    window.addEventListener("scroll", () => {
+      const now = Date.now();
+      if (now - behavior.lastScrollTs < 200) return;
+      behavior.lastScrollTs = now;
+      behavior.scrollEvents++;
+      try {
+        const doc = document.documentElement || document.body;
+        const maxScroll = Math.max(1, (doc.scrollHeight || 0) - (window.innerHeight || 0));
+        const pct = Math.min(100, Math.max(0, Math.round(((window.scrollY || 0) / maxScroll) * 100)));
+        if (pct > behavior.maxScrollPct) behavior.maxScrollPct = pct;
+      } catch (_) {}
+    }, { passive: true });
+  } catch (_) {}
 
   const readCookie = name => {
     try {
@@ -323,6 +468,7 @@
       client_id: getClientId(),
       yclid: getYclid(),
       fields,
+      visitor: collectVisitorTelemetry(),
       ...getUtm(),
     };
     return transmitLead(payload);

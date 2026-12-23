@@ -14,7 +14,7 @@ function app_config(): array
 require_once __DIR__ . '/consent.php';
 require_once __DIR__ . '/leads.php';
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 function db(bool $forMigration = false): PDO
 {

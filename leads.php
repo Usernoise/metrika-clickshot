@@ -57,7 +57,25 @@ CREATE TABLE IF NOT EXISTS leads (
     ym_sync_error TEXT NOT NULL DEFAULT '',
     ym_synced_at INTEGER,
     telegram_chat_id TEXT NOT NULL DEFAULT '',
-    telegram_message_id INTEGER NOT NULL DEFAULT 0
+    telegram_message_id INTEGER NOT NULL DEFAULT 0,
+    visitor_ip TEXT NOT NULL DEFAULT '',
+    ip_subnet TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    browser TEXT NOT NULL DEFAULT '',
+    os TEXT NOT NULL DEFAULT '',
+    device TEXT NOT NULL DEFAULT '',
+    language TEXT NOT NULL DEFAULT '',
+    timezone TEXT NOT NULL DEFAULT '',
+    screen_res TEXT NOT NULL DEFAULT '',
+    gpu_renderer TEXT NOT NULL DEFAULT '',
+    fingerprint_hash TEXT NOT NULL DEFAULT '',
+    time_on_site INTEGER,
+    time_on_page INTEGER,
+    pages_viewed INTEGER NOT NULL DEFAULT 1,
+    is_webdriver INTEGER NOT NULL DEFAULT 0,
+    risk_score INTEGER NOT NULL DEFAULT 0,
+    risk_flags_json TEXT NOT NULL DEFAULT '[]',
+    visitor_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE INDEX IF NOT EXISTS idx_leads_site_time ON leads(site_id, created_at DESC);
@@ -72,6 +90,36 @@ CREATE TABLE IF NOT EXISTS lead_budget (
     hits INTEGER NOT NULL
 );
 SQL);
+
+    $existingCols = array_column($pdo->query('PRAGMA table_info(leads)')->fetchAll(), 'name');
+    $v5Columns = [
+        'visitor_ip' => "TEXT NOT NULL DEFAULT ''",
+        'ip_subnet' => "TEXT NOT NULL DEFAULT ''",
+        'user_agent' => "TEXT NOT NULL DEFAULT ''",
+        'browser' => "TEXT NOT NULL DEFAULT ''",
+        'os' => "TEXT NOT NULL DEFAULT ''",
+        'device' => "TEXT NOT NULL DEFAULT ''",
+        'language' => "TEXT NOT NULL DEFAULT ''",
+        'timezone' => "TEXT NOT NULL DEFAULT ''",
+        'screen_res' => "TEXT NOT NULL DEFAULT ''",
+        'gpu_renderer' => "TEXT NOT NULL DEFAULT ''",
+        'fingerprint_hash' => "TEXT NOT NULL DEFAULT ''",
+        'time_on_site' => 'INTEGER',
+        'time_on_page' => 'INTEGER',
+        'pages_viewed' => 'INTEGER NOT NULL DEFAULT 1',
+        'is_webdriver' => 'INTEGER NOT NULL DEFAULT 0',
+        'risk_score' => 'INTEGER NOT NULL DEFAULT 0',
+        'risk_flags_json' => "TEXT NOT NULL DEFAULT '[]'",
+        'visitor_json' => "TEXT NOT NULL DEFAULT '{}'",
+    ];
+    foreach ($v5Columns as $col => $def) {
+        if (!in_array($col, $existingCols, true)) {
+            $pdo->exec("ALTER TABLE leads ADD COLUMN {$col} {$def}");
+        }
+    }
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_leads_site_ip ON leads(site_id, visitor_ip, created_at DESC)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_leads_site_subnet ON leads(site_id, ip_subnet)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_leads_site_fp ON leads(site_id, fingerprint_hash, created_at DESC)');
 }
 
 function lead_settings_defaults(): array
@@ -438,6 +486,354 @@ function lead_extract_contacts(array $fields, array $explicit = []): array
     ];
 }
 
+function lead_request_ip(): string
+{
+    $remote = trim((string)($_SERVER['REMOTE_ADDR'] ?? ''));
+    $isPrivateProxy = $remote !== '' && filter_var($remote, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
+
+    $candidates = [];
+    if (!empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
+        $candidates[] = trim((string)$_SERVER['HTTP_CF_CONNECTING_IP']);
+    }
+    if ($isPrivateProxy) {
+        if (!empty($_SERVER['HTTP_X_REAL_IP'])) {
+            $candidates[] = trim((string)$_SERVER['HTTP_X_REAL_IP']);
+        }
+        if (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
+            foreach (explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR']) as $part) {
+                $candidates[] = trim($part);
+            }
+        }
+    }
+    if ($remote !== '') {
+        $candidates[] = $remote;
+    }
+
+    foreach ($candidates as $ip) {
+        if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP) !== false) {
+            return $ip;
+        }
+    }
+    return '';
+}
+
+function lead_ip_subnet(string $ip): string
+{
+    if ($ip === '') {
+        return '';
+    }
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+        $parts = explode('.', $ip);
+        return $parts[0] . '.' . $parts[1] . '.' . $parts[2] . '.0/24';
+    }
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+        $packed = @inet_pton($ip);
+        if ($packed !== false && strlen($packed) === 16) {
+            $prefix = substr($packed, 0, 8) . str_repeat("\0", 8);
+            $net = @inet_ntop($prefix);
+            if ($net !== false) {
+                return $net . '/64';
+            }
+        }
+    }
+    return '';
+}
+
+function lead_parse_ua_detailed(string $ua): array
+{
+    $browser = 'Другой';
+    if (preg_match('/YaBrowser\/(\d+)/i', $ua, $m)) {
+        $browser = 'Яндекс Браузер ' . $m[1];
+    } elseif (preg_match('/Edg(?:e|A|iOS)?\/(\d+)/i', $ua, $m)) {
+        $browser = 'Edge ' . $m[1];
+    } elseif (preg_match('/(?:OPR|Opera|OPiOS)\/(\d+)/i', $ua, $m)) {
+        $browser = 'Opera ' . $m[1];
+    } elseif (preg_match('/SamsungBrowser\/(\d+)/i', $ua, $m)) {
+        $browser = 'Samsung Browser ' . $m[1];
+    } elseif (preg_match('/HeadlessChrome\/(\d+)/i', $ua, $m)) {
+        $browser = 'HeadlessChrome ' . $m[1];
+    } elseif (preg_match('/(?:Firefox|FxiOS)\/(\d+)/i', $ua, $m)) {
+        $browser = 'Firefox ' . $m[1];
+    } elseif (preg_match('/(?:Chrome|CriOS)\/(\d+)/i', $ua, $m)) {
+        $browser = 'Chrome ' . $m[1];
+    } elseif (preg_match('/Version\/(\d+).*Safari\//i', $ua, $m)) {
+        $browser = 'Safari ' . $m[1];
+    } elseif (preg_match('/Safari\//i', $ua)) {
+        $browser = 'Safari';
+    }
+
+    $os = 'Другая';
+    if (preg_match('/Android\s*(\d+(?:\.\d+)?)/i', $ua, $m)) {
+        $os = 'Android ' . $m[1];
+    } elseif (preg_match('/Android/i', $ua)) {
+        $os = 'Android';
+    } elseif (preg_match('/(?:iPhone|iPad|iPod).*OS\s*(\d+)[_.](\d+)/i', $ua, $m)) {
+        $os = 'iOS ' . $m[1] . '.' . $m[2];
+    } elseif (preg_match('/iPhone|iPad|iPod/i', $ua)) {
+        $os = 'iOS';
+    } elseif (preg_match('/Windows NT 10\.0/i', $ua)) {
+        $os = 'Windows 10/11';
+    } elseif (preg_match('/Windows NT 6\.3/i', $ua)) {
+        $os = 'Windows 8.1';
+    } elseif (preg_match('/Windows NT 6\.1/i', $ua)) {
+        $os = 'Windows 7';
+    } elseif (preg_match('/Windows/i', $ua)) {
+        $os = 'Windows';
+    } elseif (preg_match('/Mac OS X (\d+)[_.](\d+)/i', $ua, $m)) {
+        $os = 'macOS ' . $m[1] . '.' . $m[2];
+    } elseif (preg_match('/Mac OS X|Macintosh/i', $ua)) {
+        $os = 'macOS';
+    } elseif (preg_match('/Linux/i', $ua)) {
+        $os = 'Linux';
+    }
+
+    $device = 'Компьютер';
+    if (preg_match('/iPad|Tablet|PlayBook|Silk\//i', $ua)
+        || (preg_match('/Android/i', $ua) && !preg_match('/Mobile/i', $ua))) {
+        $device = 'Планшет';
+    } elseif (preg_match('/Mobi|iPhone|iPod|Android/i', $ua)) {
+        $device = 'Смартфон';
+    }
+
+    return compact('browser', 'os', 'device');
+}
+
+function lead_int_or_null(mixed $v, int $min = 0, int $max = 8640000): ?int
+{
+    if ($v === null || $v === '' || !is_numeric($v)) {
+        return null;
+    }
+    $n = (int)round((float)$v);
+    if ($n < $min) return $min;
+    if ($n > $max) return $max;
+    return $n;
+}
+
+function lead_collect_visitor_info(array $input, bool $fromBrowser = true): array
+{
+    $raw = is_array($input['visitor'] ?? null) ? $input['visitor'] : [];
+    $ip = $fromBrowser ? lead_request_ip() : lead_clean_text($raw['ip'] ?? ($input['visitor_ip'] ?? ''), 64);
+    if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP) === false) {
+        $ip = '';
+    }
+    $subnet = lead_ip_subnet($ip);
+
+    $ua = $fromBrowser
+        ? lead_clean_text((string)($_SERVER['HTTP_USER_AGENT'] ?? ''), 600)
+        : lead_clean_text($raw['user_agent'] ?? ($input['user_agent'] ?? ''), 600);
+    $parsedUa = $ua !== '' ? lead_parse_ua_detailed($ua) : ['browser' => '', 'os' => '', 'device' => ''];
+
+    $acceptLang = $fromBrowser ? lead_clean_text((string)($_SERVER['HTTP_ACCEPT_LANGUAGE'] ?? ''), 200) : '';
+    $language = lead_clean_text($raw['language'] ?? '', 40);
+    if ($language === '' && $acceptLang !== '') {
+        $language = lead_clean_text(explode(',', $acceptLang)[0] ?? '', 40);
+        $language = lead_clean_text(explode(';', $language)[0] ?? '', 40);
+    }
+
+    $languages = [];
+    if (is_array($raw['languages'] ?? null)) {
+        foreach (array_slice($raw['languages'], 0, 8) as $lang) {
+            $clean = lead_clean_text($lang, 32);
+            if ($clean !== '') $languages[] = $clean;
+        }
+    }
+
+    $timezone = lead_clean_text($raw['timezone'] ?? '', 80);
+    $tzOffset = lead_int_or_null($raw['tz_offset'] ?? null, -900, 900);
+    $screenW = lead_int_or_null($raw['screen_w'] ?? null, 0, 20000);
+    $screenH = lead_int_or_null($raw['screen_h'] ?? null, 0, 20000);
+    $screenRes = ($screenW && $screenH) ? ($screenW . 'x' . $screenH) : lead_clean_text($raw['screen_res'] ?? '', 32);
+    $viewportW = lead_int_or_null($raw['viewport_w'] ?? null, 0, 20000);
+    $viewportH = lead_int_or_null($raw['viewport_h'] ?? null, 0, 20000);
+    $dpr = is_numeric($raw['dpr'] ?? null) ? round(max(0.25, min(8.0, (float)$raw['dpr'])), 2) : null;
+    $colorDepth = lead_int_or_null($raw['color_depth'] ?? null, 0, 64);
+
+    $platform = lead_clean_text($raw['platform'] ?? '', 80);
+    $cpuCores = lead_int_or_null($raw['cpu_cores'] ?? null, 0, 256);
+    $ramGb = is_numeric($raw['ram_gb'] ?? null) ? round(max(0, min(512, (float)$raw['ram_gb'])), 1) : null;
+    $touchPoints = lead_int_or_null($raw['touch_points'] ?? null, 0, 64);
+    $pluginsCount = lead_int_or_null($raw['plugins_count'] ?? null, 0, 200);
+    $cookieEnabled = array_key_exists('cookie_enabled', $raw) ? (bool)$raw['cookie_enabled'] : null;
+    $doNotTrack = lead_clean_text($raw['do_not_track'] ?? '', 16);
+    $isWebdriver = !empty($raw['webdriver']) ? 1 : 0;
+
+    $gpuVendor = lead_clean_text($raw['gpu_vendor'] ?? '', 160);
+    $gpuRenderer = lead_clean_text($raw['gpu_renderer'] ?? '', 240);
+
+    $connectionType = lead_clean_text($raw['connection_type'] ?? '', 32);
+    $connectionRtt = lead_int_or_null($raw['connection_rtt'] ?? null, 0, 60000);
+    $connectionDownlink = is_numeric($raw['connection_downlink'] ?? null) ? round(max(0, min(10000, (float)$raw['connection_downlink'])), 2) : null;
+
+    $timeOnSite = lead_int_or_null($raw['time_on_site'] ?? null, 0, 864000);
+    $timeOnPage = lead_int_or_null($raw['time_on_page'] ?? null, 0, 864000);
+    $pagesViewed = max(1, (int)(lead_int_or_null($raw['pages_viewed'] ?? 1, 1, 1000) ?? 1));
+    $landingUrl = lead_clean_text($raw['landing_url'] ?? '', 2048);
+
+    $mouseMoves = lead_int_or_null($raw['mouse_moves'] ?? null, 0, 1000000);
+    $scrollEvents = lead_int_or_null($raw['scroll_events'] ?? null, 0, 1000000);
+    $maxScrollPct = lead_int_or_null($raw['max_scroll_pct'] ?? null, 0, 100);
+    $keyStrokes = lead_int_or_null($raw['key_strokes'] ?? null, 0, 1000000);
+    $touchEvents = lead_int_or_null($raw['touch_events'] ?? null, 0, 1000000);
+    $slideCookiePassed = array_key_exists('slide_cookie_passed', $raw) ? (bool)$raw['slide_cookie_passed'] : null;
+
+    $secChUa = $fromBrowser ? lead_clean_text((string)($_SERVER['HTTP_SEC_CH_UA'] ?? ''), 300) : '';
+    $secChPlatform = $fromBrowser ? lead_clean_text((string)($_SERVER['HTTP_SEC_CH_UA_PLATFORM'] ?? ''), 80) : '';
+    $secChMobile = $fromBrowser ? lead_clean_text((string)($_SERVER['HTTP_SEC_CH_UA_MOBILE'] ?? ''), 16) : '';
+    $cfCountry = $fromBrowser ? lead_clean_text((string)($_SERVER['HTTP_CF_IPCOUNTRY'] ?? ''), 8) : '';
+
+    // Build a compact deterministic environment fingerprint to catch repeat bots across rotating IPs.
+    $fpComponents = [
+        $parsedUa['browser'],
+        $parsedUa['os'],
+        $screenRes,
+        (string)($dpr ?? ''),
+        $timezone,
+        $language,
+        $platform,
+        (string)($cpuCores ?? ''),
+        (string)($ramGb ?? ''),
+        (string)($touchPoints ?? ''),
+        $gpuRenderer,
+    ];
+    $hasFpSignal = implode('', $fpComponents) !== '';
+    $fingerprintHash = $hasFpSignal ? substr(hash('sha256', implode('|', $fpComponents)), 0, 12) : '';
+
+    $visitorData = array_filter([
+        'ip' => $ip,
+        'ip_subnet' => $subnet,
+        'cf_country' => $cfCountry,
+        'user_agent' => $ua,
+        'browser' => $parsedUa['browser'],
+        'os' => $parsedUa['os'],
+        'device' => $parsedUa['device'],
+        'language' => $language,
+        'languages' => $languages,
+        'accept_language' => $acceptLang,
+        'timezone' => $timezone,
+        'tz_offset' => $tzOffset,
+        'screen_res' => $screenRes,
+        'viewport' => ($viewportW && $viewportH) ? ($viewportW . 'x' . $viewportH) : '',
+        'dpr' => $dpr,
+        'color_depth' => $colorDepth,
+        'platform' => $platform,
+        'cpu_cores' => $cpuCores,
+        'ram_gb' => $ramGb,
+        'touch_points' => $touchPoints,
+        'plugins_count' => $pluginsCount,
+        'cookie_enabled' => $cookieEnabled,
+        'do_not_track' => $doNotTrack,
+        'webdriver' => (bool)$isWebdriver,
+        'gpu_vendor' => $gpuVendor,
+        'gpu_renderer' => $gpuRenderer,
+        'connection_type' => $connectionType,
+        'connection_rtt' => $connectionRtt,
+        'connection_downlink' => $connectionDownlink,
+        'time_on_site' => $timeOnSite,
+        'time_on_page' => $timeOnPage,
+        'pages_viewed' => $pagesViewed,
+        'landing_url' => $landingUrl,
+        'mouse_moves' => $mouseMoves,
+        'scroll_events' => $scrollEvents,
+        'max_scroll_pct' => $maxScrollPct,
+        'key_strokes' => $keyStrokes,
+        'touch_events' => $touchEvents,
+        'slide_cookie_passed' => $slideCookiePassed,
+        'sec_ch_ua' => $secChUa,
+        'sec_ch_platform' => $secChPlatform,
+        'sec_ch_mobile' => $secChMobile,
+        'fingerprint' => $fingerprintHash,
+    ], static fn($v): bool => $v !== '' && $v !== null && $v !== []);
+
+    return [
+        'visitor_ip' => $ip,
+        'ip_subnet' => $subnet,
+        'user_agent' => $ua,
+        'browser' => $parsedUa['browser'],
+        'os' => $parsedUa['os'],
+        'device' => $parsedUa['device'],
+        'language' => $language,
+        'timezone' => $timezone,
+        'screen_res' => $screenRes,
+        'gpu_renderer' => $gpuRenderer,
+        'fingerprint_hash' => $fingerprintHash,
+        'time_on_site' => $timeOnSite,
+        'time_on_page' => $timeOnPage,
+        'pages_viewed' => $pagesViewed,
+        'is_webdriver' => $isWebdriver,
+        'visitor_data' => $visitorData,
+    ];
+}
+
+function lead_compute_risk_signals(PDO $pdo, string $siteId, array $info, string $clientId, string $yclid, int $now): array
+{
+    $flags = [];
+    $score = 0;
+    $v = $info['visitor_data'];
+
+    if ($info['is_webdriver'] === 1 || preg_match('/HeadlessChrome|PhantomJS|Playwright|Puppeteer|Selenium/i', $info['user_agent'])) {
+        $flags[] = 'webdriver';
+        $score += 45;
+    }
+
+    if ($info['gpu_renderer'] !== '' && preg_match('/SwiftShader|llvmpipe|Mesa OffScreen|Software Rasterizer|Basic Render Driver/i', $info['gpu_renderer'])) {
+        $flags[] = 'headless_gpu';
+        $score += 35;
+    }
+
+    if ($info['time_on_page'] !== null && $info['time_on_page'] <= 2) {
+        $flags[] = 'instant_submit';
+        $score += 25;
+    }
+
+    $hasInteractionTelemetry = array_key_exists('mouse_moves', $v) || array_key_exists('touch_events', $v) || array_key_exists('key_strokes', $v);
+    if ($hasInteractionTelemetry) {
+        $moves = (int)($v['mouse_moves'] ?? 0);
+        $touches = (int)($v['touch_events'] ?? 0);
+        $scrolls = (int)($v['scroll_events'] ?? 0);
+        $keys = (int)($v['key_strokes'] ?? 0);
+        if ($moves === 0 && $touches === 0 && $scrolls === 0 && $keys === 0) {
+            $flags[] = 'no_interaction';
+            $score += 30;
+        } elseif ($keys === 0) {
+            $flags[] = 'zero_keystrokes';
+            $score += 15;
+        }
+    }
+
+    if ($info['device'] === 'Смартфон' && array_key_exists('touch_points', $v) && (int)$v['touch_points'] === 0) {
+        $flags[] = 'fake_mobile';
+        $score += 25;
+    }
+
+    if ($info['visitor_ip'] !== '') {
+        $stmt = $pdo->prepare('SELECT COUNT(*) FROM leads WHERE site_id = ? AND visitor_ip = ? AND created_at >= ?');
+        $stmt->execute([$siteId, $info['visitor_ip'], $now - 7 * 86400]);
+        if ((int)$stmt->fetchColumn() >= 1) {
+            $flags[] = 'repeat_ip';
+            $score += 20;
+        }
+    }
+
+    if ($info['fingerprint_hash'] !== '') {
+        $stmt = $pdo->prepare('SELECT COUNT(*) FROM leads WHERE site_id = ? AND fingerprint_hash = ? AND created_at >= ?');
+        $stmt->execute([$siteId, $info['fingerprint_hash'], $now - 7 * 86400]);
+        if ((int)$stmt->fetchColumn() >= 1) {
+            $flags[] = 'repeat_fingerprint';
+            $score += 20;
+        }
+    }
+
+    if ($clientId === '' && $yclid === '' && $info['time_on_site'] !== null && $info['time_on_site'] < 5) {
+        $flags[] = 'no_metrika_fast';
+        $score += 10;
+    }
+
+    return [
+        'score' => min(100, $score),
+        'flags' => array_values(array_unique($flags)),
+    ];
+}
+
 function lead_create(string $siteId, array $input, string $sourceType = 'form'): array
 {
     $fields = lead_sanitize_fields($input['fields'] ?? []);
@@ -469,6 +865,7 @@ function lead_create(string $siteId, array $input, string $sourceType = 'form'):
     ]);
     $dedupHash = hash('sha256', $dedupPayload);
     $now = time();
+    $visitorInfo = lead_collect_visitor_info($input, $sourceType !== 'webhook');
 
     $pdo = db();
     $pdo->beginTransaction();
@@ -505,15 +902,25 @@ function lead_create(string $siteId, array $input, string $sourceType = 'form'):
             return ['lead' => lead_format_row($existing), 'duplicate' => true, 'updated' => $updated];
         }
 
+        $risk = lead_compute_risk_signals($pdo, $siteId, $visitorInfo, $clientId, $yclid, $now);
+        $riskFlagsJson = json_encode($risk['flags'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        $visitorJson = json_encode($visitorInfo['visitor_data'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+
         $stmt = $pdo->prepare(
             'INSERT INTO leads(
                 site_id, created_at, status, comment, client_id, yclid, page_url, referrer, form_name, source_type,
                 utm_source, utm_medium, utm_campaign, utm_content, utm_term,
-                contact_name, contact_phone, contact_email, fields_json, dedup_hash
+                contact_name, contact_phone, contact_email, fields_json, dedup_hash,
+                visitor_ip, ip_subnet, user_agent, browser, os, device, language, timezone,
+                screen_res, gpu_renderer, fingerprint_hash, time_on_site, time_on_page, pages_viewed,
+                is_webdriver, risk_score, risk_flags_json, visitor_json
             ) VALUES(
                 :site_id, :created_at, \'new\', \'\', :client_id, :yclid, :page_url, :referrer, :form_name, :source_type,
                 :utm_source, :utm_medium, :utm_campaign, :utm_content, :utm_term,
-                :contact_name, :contact_phone, :contact_email, :fields_json, :dedup_hash
+                :contact_name, :contact_phone, :contact_email, :fields_json, :dedup_hash,
+                :visitor_ip, :ip_subnet, :user_agent, :browser, :os, :device, :language, :timezone,
+                :screen_res, :gpu_renderer, :fingerprint_hash, :time_on_site, :time_on_page, :pages_viewed,
+                :is_webdriver, :risk_score, :risk_flags_json, :visitor_json
             )'
         );
         $stmt->execute([
@@ -535,6 +942,24 @@ function lead_create(string $siteId, array $input, string $sourceType = 'form'):
             ':contact_email' => $contacts['contact_email'],
             ':fields_json' => $fieldsJson,
             ':dedup_hash' => $dedupHash,
+            ':visitor_ip' => $visitorInfo['visitor_ip'],
+            ':ip_subnet' => $visitorInfo['ip_subnet'],
+            ':user_agent' => $visitorInfo['user_agent'],
+            ':browser' => $visitorInfo['browser'],
+            ':os' => $visitorInfo['os'],
+            ':device' => $visitorInfo['device'],
+            ':language' => $visitorInfo['language'],
+            ':timezone' => $visitorInfo['timezone'],
+            ':screen_res' => $visitorInfo['screen_res'],
+            ':gpu_renderer' => $visitorInfo['gpu_renderer'],
+            ':fingerprint_hash' => $visitorInfo['fingerprint_hash'],
+            ':time_on_site' => $visitorInfo['time_on_site'],
+            ':time_on_page' => $visitorInfo['time_on_page'],
+            ':pages_viewed' => $visitorInfo['pages_viewed'],
+            ':is_webdriver' => $visitorInfo['is_webdriver'],
+            ':risk_score' => $risk['score'],
+            ':risk_flags_json' => $riskFlagsJson,
+            ':visitor_json' => $visitorJson,
         ]);
         $leadId = (int)$pdo->lastInsertId();
         $pdo->commit();
@@ -554,6 +979,14 @@ function lead_format_row(array $row): array
     $fields = json_decode((string)($row['fields_json'] ?? '{}'), true);
     if (!is_array($fields)) {
         $fields = [];
+    }
+    $riskFlags = json_decode((string)($row['risk_flags_json'] ?? '[]'), true);
+    if (!is_array($riskFlags)) {
+        $riskFlags = [];
+    }
+    $visitor = json_decode((string)($row['visitor_json'] ?? '{}'), true);
+    if (!is_array($visitor)) {
+        $visitor = [];
     }
     return [
         'id' => (int)$row['id'],
@@ -580,6 +1013,24 @@ function lead_format_row(array $row): array
         'contact_phone' => (string)($row['contact_phone'] ?? ''),
         'contact_email' => (string)($row['contact_email'] ?? ''),
         'fields' => $fields,
+        'visitor_ip' => (string)($row['visitor_ip'] ?? ''),
+        'ip_subnet' => (string)($row['ip_subnet'] ?? ''),
+        'user_agent' => (string)($row['user_agent'] ?? ''),
+        'browser' => (string)($row['browser'] ?? ''),
+        'os' => (string)($row['os'] ?? ''),
+        'device' => (string)($row['device'] ?? ''),
+        'language' => (string)($row['language'] ?? ''),
+        'timezone' => (string)($row['timezone'] ?? ''),
+        'screen_res' => (string)($row['screen_res'] ?? ''),
+        'gpu_renderer' => (string)($row['gpu_renderer'] ?? ''),
+        'fingerprint_hash' => (string)($row['fingerprint_hash'] ?? ''),
+        'time_on_site' => $row['time_on_site'] !== null ? (int)$row['time_on_site'] : null,
+        'time_on_page' => $row['time_on_page'] !== null ? (int)$row['time_on_page'] : null,
+        'pages_viewed' => (int)($row['pages_viewed'] ?? 1),
+        'is_webdriver' => (bool)($row['is_webdriver'] ?? false),
+        'risk_score' => (int)($row['risk_score'] ?? 0),
+        'risk_flags' => $riskFlags,
+        'visitor' => $visitor,
         'ym_sync_status' => (string)($row['ym_sync_status'] ?? 'none'),
         'ym_sync_goal' => (string)($row['ym_sync_goal'] ?? ''),
         'ym_upload_id' => (string)($row['ym_upload_id'] ?? ''),
@@ -609,9 +1060,47 @@ function leads_list(string $siteId, array $filters = []): array
         $params[':status'] = $status;
     }
 
+    $filterField = (string)($filters['filter_field'] ?? '');
+    $filterValue = trim((string)($filters['filter_value'] ?? ''));
+    $exactColumnMap = [
+        'ip' => 'visitor_ip',
+        'subnet' => 'ip_subnet',
+        'fingerprint' => 'fingerprint_hash',
+        'browser' => 'browser',
+        'os' => 'os',
+        'device' => 'device',
+        'screen' => 'screen_res',
+        'timezone' => 'timezone',
+        'language' => 'language',
+        'gpu' => 'gpu_renderer',
+        'utm_source' => 'utm_source',
+        'utm_campaign' => 'utm_campaign',
+    ];
+    if ($filterValue !== '' && isset($exactColumnMap[$filterField])) {
+        $col = $exactColumnMap[$filterField];
+        $where[] = "{$col} = :fval";
+        $params[':fval'] = $filterValue;
+    } elseif ($filterField === 'risk_flag' && $filterValue !== '') {
+        $where[] = 'risk_flags_json LIKE :rflag';
+        $params[':rflag'] = '%"' . $filterValue . '"%';
+    } elseif ($filterField === 'page' && $filterValue !== '') {
+        $where[] = 'page_url LIKE :fpage';
+        $params[':fpage'] = '%' . $filterValue . '%';
+    } elseif ($filterField === 'utm' && $filterValue !== '') {
+        $parts = array_map('trim', explode(' / ', $filterValue));
+        if (!empty($parts[0]) && $parts[0] !== '(нет)') {
+            $where[] = 'utm_source = :futm_s';
+            $params[':futm_s'] = $parts[0];
+        }
+        if (isset($parts[1]) && $parts[1] !== '' && $parts[1] !== '(нет)') {
+            $where[] = 'utm_campaign = :futm_c';
+            $params[':futm_c'] = $parts[1];
+        }
+    }
+
     $search = trim((string)($filters['q'] ?? ''));
     if ($search !== '') {
-        $where[] = '(contact_name LIKE :q OR contact_phone LIKE :q OR contact_email LIKE :q OR comment LIKE :q OR fields_json LIKE :q OR client_id LIKE :q OR yclid LIKE :q OR page_url LIKE :q OR form_name LIKE :q)';
+        $where[] = '(contact_name LIKE :q OR contact_phone LIKE :q OR contact_email LIKE :q OR comment LIKE :q OR fields_json LIKE :q OR client_id LIKE :q OR yclid LIKE :q OR page_url LIKE :q OR form_name LIKE :q OR visitor_ip LIKE :q OR ip_subnet LIKE :q OR browser LIKE :q OR os LIKE :q OR gpu_renderer LIKE :q OR fingerprint_hash LIKE :q OR timezone LIKE :q OR visitor_json LIKE :q)';
         $params[':q'] = '%' . $search . '%';
     }
 
@@ -652,6 +1141,204 @@ function leads_list(string $siteId, array $filters = []): array
     ];
 
     return ['leads' => $rows, 'summary' => $summary];
+}
+
+function leads_patterns(string $siteId, string $scope = 'all'): array
+{
+    if (!in_array($scope, ['all', 'junk', 'qualified', 'new'], true)) {
+        $scope = 'all';
+    }
+    $stmt = db()->prepare(
+        'SELECT status, created_at, client_id, yclid, page_url, utm_source, utm_campaign,
+                visitor_ip, ip_subnet, browser, os, device, language, timezone, screen_res,
+                gpu_renderer, fingerprint_hash, time_on_site, time_on_page, pages_viewed,
+                is_webdriver, risk_score, risk_flags_json, visitor_json
+         FROM leads WHERE site_id = ? ORDER BY created_at DESC LIMIT 5000'
+    );
+    $stmt->execute([$siteId]);
+    $allRows = $stmt->fetchAll();
+
+    $dims = [
+        'ip' => [],
+        'subnet' => [],
+        'fingerprint' => [],
+        'browser' => [],
+        'os' => [],
+        'device' => [],
+        'gpu' => [],
+        'screen' => [],
+        'timezone' => [],
+        'language' => [],
+        'utm' => [],
+        'page' => [],
+        'risk_flag' => [],
+    ];
+    $hours = [];
+    for ($h = 0; $h < 24; $h++) {
+        $hours[$h] = ['hour' => $h, 'all' => 0, 'junk' => 0, 'qualified' => 0, 'new' => 0];
+    }
+
+    $emptyStats = static fn(): array => [
+        'count' => 0,
+        'time_on_site_sum' => 0, 'time_on_site_n' => 0,
+        'time_on_page_sum' => 0, 'time_on_page_n' => 0,
+        'key_strokes_sum' => 0, 'key_strokes_n' => 0,
+        'mouse_moves_sum' => 0, 'mouse_moves_n' => 0,
+        'webdriver_n' => 0,
+        'with_ids_n' => 0,
+        'high_risk_n' => 0,
+    ];
+    $behaviorRaw = [
+        'all' => $emptyStats(),
+        'qualified' => $emptyStats(),
+        'junk' => $emptyStats(),
+    ];
+
+    $bump = static function (array &$bucket, string $key, string $status, bool $inScope): void {
+        if ($key === '') return;
+        if (!isset($bucket[$key])) {
+            $bucket[$key] = ['value' => $key, 'scope_count' => 0, 'total' => 0, 'junk' => 0, 'qualified' => 0, 'new' => 0];
+        }
+        $bucket[$key]['total']++;
+        if (isset($bucket[$key][$status])) {
+            $bucket[$key][$status]++;
+        }
+        if ($inScope) {
+            $bucket[$key]['scope_count']++;
+        }
+    };
+
+    $scopeCount = 0;
+    foreach ($allRows as $row) {
+        $st = (string)$row['status'];
+        $inScope = ($scope === 'all') || ($st === $scope);
+        if ($inScope) {
+            $scopeCount++;
+        }
+
+        $h = (int)date('G', (int)$row['created_at']);
+        if (isset($hours[$h])) {
+            $hours[$h]['all']++;
+            if (isset($hours[$h][$st])) {
+                $hours[$h][$st]++;
+            }
+        }
+
+        $pagePath = '';
+        if ($row['page_url'] !== '') {
+            $p = parse_url((string)$row['page_url'], PHP_URL_PATH);
+            $pagePath = is_string($p) && $p !== '' ? $p : (string)$row['page_url'];
+        }
+        $utmLabel = ($row['utm_source'] !== '' || $row['utm_campaign'] !== '')
+            ? (($row['utm_source'] ?: '(нет)') . ' / ' . ($row['utm_campaign'] ?: '(нет)'))
+            : '';
+
+        $bump($dims['ip'], (string)$row['visitor_ip'], $st, $inScope);
+        $bump($dims['subnet'], (string)$row['ip_subnet'], $st, $inScope);
+        $bump($dims['fingerprint'], (string)$row['fingerprint_hash'], $st, $inScope);
+        $bump($dims['browser'], (string)$row['browser'], $st, $inScope);
+        $bump($dims['os'], (string)$row['os'], $st, $inScope);
+        $bump($dims['device'], (string)$row['device'], $st, $inScope);
+        $bump($dims['gpu'], (string)$row['gpu_renderer'], $st, $inScope);
+        $bump($dims['screen'], (string)$row['screen_res'], $st, $inScope);
+        $bump($dims['timezone'], (string)$row['timezone'], $st, $inScope);
+        $bump($dims['language'], (string)$row['language'], $st, $inScope);
+        $bump($dims['utm'], $utmLabel, $st, $inScope);
+        $bump($dims['page'], $pagePath, $st, $inScope);
+
+        $flags = json_decode((string)($row['risk_flags_json'] ?? '[]'), true);
+        if (is_array($flags)) {
+            foreach ($flags as $flag) {
+                if (is_string($flag) && $flag !== '') {
+                    $bump($dims['risk_flag'], $flag, $st, $inScope);
+                }
+            }
+        }
+
+        $v = json_decode((string)($row['visitor_json'] ?? '{}'), true);
+        if (!is_array($v)) $v = [];
+        $targets = ['all'];
+        if ($st === 'qualified' || $st === 'junk') {
+            $targets[] = $st;
+        }
+        foreach ($targets as $t) {
+            $behaviorRaw[$t]['count']++;
+            if ($row['time_on_site'] !== null) {
+                $behaviorRaw[$t]['time_on_site_sum'] += (int)$row['time_on_site'];
+                $behaviorRaw[$t]['time_on_site_n']++;
+            }
+            if ($row['time_on_page'] !== null) {
+                $behaviorRaw[$t]['time_on_page_sum'] += (int)$row['time_on_page'];
+                $behaviorRaw[$t]['time_on_page_n']++;
+            }
+            if (isset($v['key_strokes']) && is_numeric($v['key_strokes'])) {
+                $behaviorRaw[$t]['key_strokes_sum'] += (int)$v['key_strokes'];
+                $behaviorRaw[$t]['key_strokes_n']++;
+            }
+            if (isset($v['mouse_moves']) && is_numeric($v['mouse_moves'])) {
+                $behaviorRaw[$t]['mouse_moves_sum'] += (int)$v['mouse_moves'];
+                $behaviorRaw[$t]['mouse_moves_n']++;
+            }
+            if (!empty($row['is_webdriver'])) {
+                $behaviorRaw[$t]['webdriver_n']++;
+            }
+            if ($row['client_id'] !== '' || $row['yclid'] !== '') {
+                $behaviorRaw[$t]['with_ids_n']++;
+            }
+            if ((int)$row['risk_score'] >= 40) {
+                $behaviorRaw[$t]['high_risk_n']++;
+            }
+        }
+    }
+
+    $finalizeDim = static function (array $bucket, int $denom, int $limit = 10): array {
+        $items = array_values(array_filter($bucket, static fn(array $r): bool => $r['scope_count'] > 0));
+        usort($items, static function (array $a, array $b): int {
+            if ($b['scope_count'] !== $a['scope_count']) {
+                return $b['scope_count'] <=> $a['scope_count'];
+            }
+            return $b['junk'] <=> $a['junk'];
+        });
+        $items = array_slice($items, 0, $limit);
+        return array_map(static function (array $r) use ($denom): array {
+            $rated = $r['junk'] + $r['qualified'];
+            $r['share_pct'] = $denom > 0 ? round(($r['scope_count'] / $denom) * 100, 1) : 0.0;
+            $r['junk_rate'] = $rated > 0 ? round(($r['junk'] / $rated) * 100, 1) : null;
+            return $r;
+        }, $items);
+    };
+
+    $finalizeBehavior = static function (array $b): array {
+        $c = max(0, (int)$b['count']);
+        return [
+            'count' => $c,
+            'avg_time_on_site' => $b['time_on_site_n'] > 0 ? round($b['time_on_site_sum'] / $b['time_on_site_n'], 1) : null,
+            'avg_time_on_page' => $b['time_on_page_n'] > 0 ? round($b['time_on_page_sum'] / $b['time_on_page_n'], 1) : null,
+            'avg_key_strokes' => $b['key_strokes_n'] > 0 ? round($b['key_strokes_sum'] / $b['key_strokes_n'], 1) : null,
+            'avg_mouse_moves' => $b['mouse_moves_n'] > 0 ? round($b['mouse_moves_sum'] / $b['mouse_moves_n'], 1) : null,
+            'webdriver_pct' => $c > 0 ? round(($b['webdriver_n'] / $c) * 100, 1) : 0.0,
+            'with_ids_pct' => $c > 0 ? round(($b['with_ids_n'] / $c) * 100, 1) : 0.0,
+            'high_risk_pct' => $c > 0 ? round(($b['high_risk_n'] / $c) * 100, 1) : 0.0,
+        ];
+    };
+
+    $dimensions = [];
+    foreach ($dims as $dimName => $bucket) {
+        $dimensions[$dimName] = $finalizeDim($bucket, $scopeCount, 10);
+    }
+
+    return [
+        'scope' => $scope,
+        'scope_count' => $scopeCount,
+        'total_analyzed' => count($allRows),
+        'behavior' => [
+            'all' => $finalizeBehavior($behaviorRaw['all']),
+            'qualified' => $finalizeBehavior($behaviorRaw['qualified']),
+            'junk' => $finalizeBehavior($behaviorRaw['junk']),
+        ],
+        'hours' => array_values($hours),
+        'dimensions' => $dimensions,
+    ];
 }
 
 function lead_update(string $siteId, int $leadId, array $input): array
@@ -1045,6 +1732,17 @@ function lead_telegram_message_text(array $site, array $lead): string
     if ($utm) $meta[] = 'UTM: ' . e(implode(' / ', $utm));
     if ($lead['client_id'] !== '') $meta[] = 'ClientID: <code>' . e($lead['client_id']) . '</code>';
     if ($lead['yclid'] !== '') $meta[] = 'yclid: <code>' . e($lead['yclid']) . '</code>';
+    $techParts = array_filter([
+        $lead['visitor_ip'] ?? '',
+        $lead['browser'] ?? '',
+        $lead['os'] ?? '',
+        $lead['device'] ?? '',
+        $lead['timezone'] ?? '',
+    ], static fn(string $v): bool => $v !== '');
+    if ($techParts) $meta[] = 'Посетитель: ' . e(implode(' · ', $techParts));
+    if (($lead['risk_score'] ?? 0) >= 35 && !empty($lead['risk_flags'])) {
+        $meta[] = '⚠️ Подозрительные признаки (' . (int)$lead['risk_score'] . '/100): ' . e(implode(', ', $lead['risk_flags']));
+    }
 
     if ($meta) {
         $lines[] = '';

@@ -38,6 +38,15 @@ db()->exec('PRAGMA user_version=3');`],{env});
 execFileSync('php',[join(root,'bin/database.php'),'migrate'],{env});
 const upgradedV4=JSON.parse(execFileSync('php',['-r',`require ${JSON.stringify(join(root,'lib.php'))};echo json_encode(db()->query('SELECT pageviews,visits FROM daily_stats')->fetch());`],{env,encoding:'utf8'}));
 assert.deepEqual(upgradedV4,{pageviews:42,visits:7},'v3 to v4 must preserve existing statistics');
+// Model the immediately previous v4 schema (leads table without v5 visitor columns).
+execFileSync('php',['-r',`require ${JSON.stringify(join(root,'lib.php'))};
+db()->exec('DROP TABLE leads');
+db()->exec("CREATE TABLE leads(id INTEGER PRIMARY KEY AUTOINCREMENT, site_id TEXT NOT NULL, created_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'new', status_updated_at INTEGER, price REAL, currency TEXT NOT NULL DEFAULT 'RUB', comment TEXT NOT NULL DEFAULT '', client_id TEXT NOT NULL DEFAULT '', yclid TEXT NOT NULL DEFAULT '', page_url TEXT NOT NULL DEFAULT '', referrer TEXT NOT NULL DEFAULT '', form_name TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL DEFAULT 'form', utm_source TEXT NOT NULL DEFAULT '', utm_medium TEXT NOT NULL DEFAULT '', utm_campaign TEXT NOT NULL DEFAULT '', utm_content TEXT NOT NULL DEFAULT '', utm_term TEXT NOT NULL DEFAULT '', contact_name TEXT NOT NULL DEFAULT '', contact_phone TEXT NOT NULL DEFAULT '', contact_email TEXT NOT NULL DEFAULT '', fields_json TEXT NOT NULL DEFAULT '{}', dedup_hash TEXT NOT NULL DEFAULT '', ym_sync_status TEXT NOT NULL DEFAULT 'none', ym_sync_goal TEXT NOT NULL DEFAULT '', ym_upload_id TEXT NOT NULL DEFAULT '', ym_sync_error TEXT NOT NULL DEFAULT '', ym_synced_at INTEGER, telegram_chat_id TEXT NOT NULL DEFAULT '', telegram_message_id INTEGER NOT NULL DEFAULT 0)");
+db()->exec("INSERT INTO leads(site_id,created_at,contact_name) VALUES('legacy',1700000000,'Old Lead')");
+db()->exec('PRAGMA user_version=4');`],{env});
+execFileSync('php',[join(root,'bin/database.php'),'migrate'],{env});
+const upgradedV5=JSON.parse(execFileSync('php',['-r',`require ${JSON.stringify(join(root,'lib.php'))};echo json_encode(db()->query('SELECT contact_name,visitor_ip,risk_score FROM leads')->fetch());`],{env,encoding:'utf8'}));
+assert.deepEqual(upgradedV5,{contact_name:'Old Lead',visitor_ip:'',risk_score:0},'v4 to v5 must preserve existing leads and add visitor columns');
 const integrity=execFileSync('php',['-r',`require ${JSON.stringify(join(root,'lib.php'))};
 try {db()->exec("INSERT INTO source_event_daily_stats VALUES('missing','2026-01-01','source','goal',1,1)");exit(2);} catch(PDOException $e) {}
 db()->exec("DELETE FROM sites WHERE id='legacy'");

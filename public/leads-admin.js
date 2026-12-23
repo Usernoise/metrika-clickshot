@@ -1,12 +1,88 @@
-/* ClickShot Metrika — Leads & Qualification admin UI controller. */
+/* ClickShot Metrika — Leads, Visitor Intelligence & Anti-fraud Patterns controller. */
 (function () {
   'use strict';
 
   var currentFilter = '';
+  var currentPatternScope = 'all';
+  var patternFilterField = '';
+  var patternFilterValue = '';
   var searchQuery = '';
   var searchTimer = null;
   var latestLeads = [];
   var requestSeq = 0;
+
+  var RISK_LABELS = {
+    webdriver: 'WebDriver / Автоматизация',
+    headless_gpu: 'Headless GPU (SwiftShader)',
+    instant_submit: 'Отправка < 3 сек',
+    no_interaction: 'Нет действий на странице',
+    zero_keystrokes: 'Заполнено без клавиш',
+    fake_mobile: 'Фейковый мобильный',
+    repeat_ip: 'Повторный IP (7 дн.)',
+    repeat_fingerprint: 'Повторный отпечаток (7 дн.)',
+    no_metrika_fast: 'Быстрая заявка без ID Метрики'
+  };
+
+  var FIELD_LABELS = {
+    ip: 'IP',
+    subnet: 'Подсеть',
+    fingerprint: 'Отпечаток',
+    browser: 'Браузер',
+    os: 'ОС',
+    device: 'Устройство',
+    gpu: 'Видеокарта (GPU)',
+    screen: 'Экран',
+    timezone: 'Часовой пояс',
+    language: 'Язык',
+    utm: 'UTM',
+    page: 'Страница',
+    risk_flag: 'Признак риска'
+  };
+
+  var VISITOR_KV_LABELS = [
+    ['ip', 'IP-адрес'],
+    ['ip_subnet', 'Подсеть'],
+    ['cf_country', 'Страна (CF)'],
+    ['fingerprint', 'Отпечаток'],
+    ['browser', 'Браузер'],
+    ['os', 'ОС'],
+    ['device', 'Устройство'],
+    ['platform', 'Платформа'],
+    ['screen_res', 'Экран'],
+    ['viewport', 'Окно (Viewport)'],
+    ['dpr', 'Pixel Ratio'],
+    ['color_depth', 'Глубина цвета'],
+    ['gpu_vendor', 'GPU Vendor'],
+    ['gpu_renderer', 'GPU Renderer'],
+    ['cpu_cores', 'Ядер CPU'],
+    ['ram_gb', 'RAM (ГБ)'],
+    ['touch_points', 'Touch Points'],
+    ['plugins_count', 'Плагины'],
+    ['webdriver', 'WebDriver'],
+    ['cookie_enabled', 'Cookies'],
+    ['do_not_track', 'Do Not Track'],
+    ['language', 'Язык'],
+    ['languages', 'Все языки'],
+    ['accept_language', 'Accept-Language'],
+    ['timezone', 'Часовой пояс'],
+    ['tz_offset', 'TZ Offset (мин)'],
+    ['connection_type', 'Сеть'],
+    ['connection_rtt', 'RTT (мс)'],
+    ['connection_downlink', 'Скорость (Мбит)'],
+    ['time_on_site', 'На сайте (сек)'],
+    ['time_on_page', 'На странице (сек)'],
+    ['pages_viewed', 'Страниц за визит'],
+    ['landing_url', 'Точка входа'],
+    ['mouse_moves', 'Движений мыши'],
+    ['touch_events', 'Касаний'],
+    ['scroll_events', 'Событий скролла'],
+    ['max_scroll_pct', 'Макс. скролл (%)'],
+    ['key_strokes', 'Нажатий клавиш'],
+    ['slide_cookie_passed', 'Slide Cookie пройден'],
+    ['sec_ch_ua', 'Sec-CH-UA'],
+    ['sec_ch_platform', 'Sec-CH-Platform'],
+    ['user_agent', 'User-Agent']
+  ];
 
   function q(sel, root) { return (root || document).querySelector(sel); }
   function qa(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
@@ -23,6 +99,15 @@
 
   function fmtNum(v) {
     return new Intl.NumberFormat('ru-RU').format(Number(v || 0));
+  }
+
+  function fmtSec(v) {
+    if (v === null || v === undefined) return '—';
+    var n = Number(v);
+    if (n < 60) return n + 'с';
+    var m = Math.floor(n / 60);
+    var s = Math.round(n % 60);
+    return m + 'м ' + s + 'с';
   }
 
   function fmtDate(ts) {
@@ -66,6 +151,38 @@
     if (tone === 'error') el.classList.add('is-error');
   }
 
+  function renderActivePatternChip() {
+    var chip = q('#ld-active-pattern-filter');
+    if (!chip) return;
+    if (!patternFilterField || !patternFilterValue) {
+      chip.hidden = true;
+      chip.innerHTML = '';
+      return;
+    }
+    var lbl = FIELD_LABELS[patternFilterField] || patternFilterField;
+    var valText = patternFilterField === 'risk_flag' ? (RISK_LABELS[patternFilterValue] || patternFilterValue) : patternFilterValue;
+    chip.hidden = false;
+    chip.innerHTML = esc(lbl + ': ' + valText) + ' <button type="button" id="ld-clear-pattern" title="Сбросить фильтр">×</button>';
+    var clearBtn = q('#ld-clear-pattern', chip);
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        patternFilterField = '';
+        patternFilterValue = '';
+        renderActivePatternChip();
+        loadLeads();
+      });
+    }
+  }
+
+  function applyPatternFilter(field, value) {
+    patternFilterField = field;
+    patternFilterValue = value;
+    renderActivePatternChip();
+    loadLeads();
+    var tableCard = q('#ld-tbody');
+    if (tableCard) tableCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
   function renderSummary(summary) {
     var s = summary || { total: 0, new: 0, qualified: 0, junk: 0, pending_sync: 0, synced: 0, error: 0 };
     q('#ld-sum-total').textContent = fmtNum(s.total);
@@ -89,6 +206,122 @@
     }
   }
 
+  function renderPatterns(patterns) {
+    var meta = q('#ld-patterns-meta');
+    var cmp = q('#ld-behavior-compare');
+    var grid = q('#ld-patterns-grid');
+    var hoursWrap = q('#ld-hours-wrap');
+    var hoursChart = q('#ld-hours-chart');
+    if (!cmp || !grid) return;
+
+    if (!patterns || !patterns.total_analyzed) {
+      if (meta) meta.textContent = 'появятся после первых заявок';
+      cmp.innerHTML = '';
+      if (hoursWrap) hoursWrap.hidden = true;
+      grid.innerHTML = '<div class="ld-help">Пока нет заявок для анализа закономерностей.</div>';
+      return;
+    }
+
+    var scopeNames = { all: 'Все заявки', junk: 'Только некачественные', qualified: 'Только качественные', new: 'Новые' };
+    if (meta) {
+      meta.textContent = (scopeNames[patterns.scope] || 'Все') + ': ' + fmtNum(patterns.scope_count) + ' из ' + fmtNum(patterns.total_analyzed);
+    }
+
+    var b = patterns.behavior || {};
+    var bAll = b.all || {};
+    var bGood = b.qualified || {};
+    var bJunk = b.junk || {};
+    cmp.innerHTML = [
+      {
+        label: 'Среднее время на сайте',
+        vals: '<span class="is-all" title="Все">' + fmtSec(bAll.avg_time_on_site) + '</span>' +
+          '<span class="is-good" title="Качественные">✓ ' + fmtSec(bGood.avg_time_on_site) + '</span>' +
+          '<span class="is-bad" title="Некачественные">✕ ' + fmtSec(bJunk.avg_time_on_site) + '</span>'
+      },
+      {
+        label: 'Нажатий клавиш (ср.)',
+        vals: '<span class="is-all">' + (bAll.avg_key_strokes ?? '—') + '</span>' +
+          '<span class="is-good">✓ ' + (bGood.avg_key_strokes ?? '—') + '</span>' +
+          '<span class="is-bad">✕ ' + (bJunk.avg_key_strokes ?? '—') + '</span>'
+      },
+      {
+        label: 'Движений мыши (ср.)',
+        vals: '<span class="is-all">' + (bAll.avg_mouse_moves ?? '—') + '</span>' +
+          '<span class="is-good">✓ ' + (bGood.avg_mouse_moves ?? '—') + '</span>' +
+          '<span class="is-bad">✕ ' + (bJunk.avg_mouse_moves ?? '—') + '</span>'
+      },
+      {
+        label: 'Высокий риск бота',
+        vals: '<span class="is-all">' + (bAll.high_risk_pct ?? 0) + '%</span>' +
+          '<span class="is-good">✓ ' + (bGood.high_risk_pct ?? 0) + '%</span>' +
+          '<span class="is-bad">✕ ' + (bJunk.high_risk_pct ?? 0) + '%</span>'
+      },
+      {
+        label: 'Есть ClientID / yclid',
+        vals: '<span class="is-all">' + (bAll.with_ids_pct ?? 0) + '%</span>' +
+          '<span class="is-good">✓ ' + (bGood.with_ids_pct ?? 0) + '%</span>' +
+          '<span class="is-bad">✕ ' + (bJunk.with_ids_pct ?? 0) + '%</span>'
+      }
+    ].map(function (c) {
+      return '<div class="ld-cmp-card"><div class="ld-cmp-label">' + esc(c.label) + '</div><div class="ld-cmp-vals">' + c.vals + '</div></div>';
+    }).join('');
+
+    var hours = patterns.hours || [];
+    var maxH = Math.max(1, Math.max.apply(null, hours.map(function (h) { return Number(h.all || 0); }).concat([0])));
+    if (hoursWrap && hoursChart && hours.length === 24) {
+      hoursWrap.hidden = false;
+      hoursChart.innerHTML = hours.map(function (h) {
+        var allPct = h.all > 0 ? Math.max(8, Math.round((h.all / maxH) * 100)) : 0;
+        var junkPct = h.all > 0 ? Math.round((h.junk / h.all) * 100) : 0;
+        var hh = String(h.hour).padStart(2, '0');
+        var tip = hh + ':00 — всего ' + h.all + ', некачественных ' + h.junk + ', качественных ' + h.qualified;
+        return '<div class="ld-hbar-col" title="' + esc(tip) + '">' +
+          '<div class="ld-hbar-track">' +
+            (h.all > 0 ? '<div class="ld-hbar-all" style="height:' + allPct + '%">' + (h.junk > 0 ? '<div class="ld-hbar-junk" style="height:' + junkPct + '%"></div>' : '') + '</div>' : '') +
+          '</div>' +
+          '<span class="ld-hbar-lbl">' + (h.hour % 3 === 0 ? hh : '') + '</span>' +
+        '</div>';
+      }).join('');
+    }
+
+    var dims = patterns.dimensions || {};
+    var cards = [
+      { key: 'ip', title: 'IP-адреса' },
+      { key: 'subnet', title: 'Подсети (/24)' },
+      { key: 'fingerprint', title: 'Отпечатки устройств' },
+      { key: 'risk_flag', title: 'Подозрительные признаки' },
+      { key: 'browser', title: 'Браузеры' },
+      { key: 'os', title: 'Операционные системы' },
+      { key: 'device', title: 'Типы устройств' },
+      { key: 'gpu', title: 'Видеокарты (WebGL GPU)' },
+      { key: 'screen', title: 'Разрешения экрана' },
+      { key: 'timezone', title: 'Часовые пояса' },
+      { key: 'language', title: 'Языки браузера' },
+      { key: 'utm', title: 'UTM (источник / кампания)' }
+    ];
+
+    grid.innerHTML = cards.map(function (card) {
+      var rows = dims[card.key] || [];
+      if (!rows.length) {
+        return '<div class="ld-pcard"><div class="ld-pcard-title">' + esc(card.title) + '<span>0</span></div><div class="ld-help">Нет данных в этом срезе</div></div>';
+      }
+      var listHtml = rows.map(function (r) {
+        var displayVal = card.key === 'risk_flag' ? (RISK_LABELS[r.value] || r.value) : r.value;
+        var rateBadge = '';
+        if (r.junk_rate !== null && r.junk_rate !== undefined) {
+          rateBadge = r.junk_rate >= 50
+            ? '<span class="ld-prow-junk" title="Доля некачественных">' + r.junk_rate + '% брак</span>'
+            : '<span class="ld-prow-good" title="Доля качественных">' + Math.round(100 - r.junk_rate) + '% кач.</span>';
+        }
+        return '<button type="button" class="ld-prow" data-pfield="' + esc(card.key) + '" data-pval="' + esc(r.value) + '" title="' + esc(displayVal) + ' (всего: ' + r.total + ', качественных: ' + r.qualified + ', некачественных: ' + r.junk + ')">' +
+          '<span class="ld-prow-val">' + esc(displayVal) + '</span>' +
+          '<span class="ld-prow-nums"><span>' + r.scope_count + ' (' + r.share_pct + '%)</span>' + rateBadge + '</span>' +
+        '</button>';
+      }).join('');
+      return '<div class="ld-pcard"><div class="ld-pcard-title">' + esc(card.title) + '<span>топ ' + rows.length + '</span></div><div class="ld-plist">' + listHtml + '</div></div>';
+    }).join('');
+  }
+
   function syncBadgeHtml(lead) {
     var st = lead.ym_sync_status || 'none';
     if (st === 'synced') {
@@ -104,6 +337,60 @@
       return '<span class="ld-badge is-skipped" title="' + esc(lead.ym_sync_error || '') + '">Нет ClientID/yclid</span>';
     }
     return '<span class="ld-badge is-none">Метрика: —</span>';
+  }
+
+  function renderVisitorBlock(lead) {
+    var v = lead.visitor && typeof lead.visitor === 'object' ? lead.visitor : {};
+    var parts = [];
+
+    if (lead.risk_score > 0 || (lead.risk_flags && lead.risk_flags.length)) {
+      var flagsHtml = (lead.risk_flags || []).map(function (f) {
+        return '<span class="ld-risk-badge is-warn">' + esc(RISK_LABELS[f] || f) + '</span>';
+      }).join('');
+      parts.push('<div class="ld-risk-row"><span class="ld-risk-badge">⚠ Риск ' + Number(lead.risk_score || 0) + '/100</span>' + flagsHtml + '</div>');
+    }
+
+    var topPills = [];
+    if (lead.visitor_ip) {
+      topPills.push('<button type="button" class="ld-v-pill" data-pfield="ip" data-pval="' + esc(lead.visitor_ip) + '" title="Показать все заявки с этого IP">IP: ' + esc(lead.visitor_ip) + '</button>');
+      topPills.push('<a class="ld-v-ext" href="https://ipinfo.io/' + encodeURIComponent(lead.visitor_ip) + '" target="_blank" rel="noopener noreferrer" title="Проверить IP и провайдера">whois ↗</a>');
+    }
+    if (lead.fingerprint_hash) {
+      topPills.push('<button type="button" class="ld-v-pill" data-pfield="fingerprint" data-pval="' + esc(lead.fingerprint_hash) + '" title="Показать все заявки с этим отпечатком устройства">FP: ' + esc(lead.fingerprint_hash) + '</button>');
+    }
+    if (topPills.length) parts.push('<div class="ld-v-line">' + topPills.join('') + '</div>');
+
+    var techLine = [lead.browser, lead.os, lead.device].filter(Boolean);
+    if (techLine.length) {
+      parts.push('<div class="ld-v-line">' + techLine.map(function (x, idx) {
+        var f = idx === 0 ? 'browser' : (idx === 1 ? 'os' : 'device');
+        return '<button type="button" class="ld-v-pill" data-pfield="' + f + '" data-pval="' + esc(x) + '">' + esc(x) + '</button>';
+      }).join('') + '</div>');
+    }
+
+    var envBits = [];
+    if (lead.screen_res) envBits.push(lead.screen_res);
+    if (lead.timezone) envBits.push(lead.timezone);
+    if (lead.language) envBits.push(lead.language);
+    if (lead.time_on_site !== null && lead.time_on_site !== undefined) envBits.push('на сайте ' + fmtSec(lead.time_on_site));
+    if (v.key_strokes !== undefined && v.key_strokes !== null) envBits.push('клавиш: ' + v.key_strokes);
+    if (envBits.length) parts.push('<div class="ld-help">' + esc(envBits.join(' · ')) + '</div>');
+
+    var kvRows = [];
+    VISITOR_KV_LABELS.forEach(function (pair) {
+      var key = pair[0];
+      var val = v[key];
+      if (val === undefined || val === null || val === '') return;
+      if (Array.isArray(val)) val = val.join(', ');
+      if (typeof val === 'boolean') val = val ? 'Да' : 'Нет';
+      kvRows.push('<div><span>' + esc(pair[1]) + '</span><b>' + esc(val) + '</b></div>');
+    });
+
+    if (kvRows.length) {
+      parts.push('<details class="ld-visitor-more"><summary>Все техданные о посетителе (' + kvRows.length + ')</summary><div class="ld-visitor-kv">' + kvRows.join('') + '</div></details>');
+    }
+
+    return parts.length ? '<div class="ld-visitor-summary">' + parts.join('') + '</div>' : '';
   }
 
   function renderLeadRow(lead) {
@@ -134,6 +421,7 @@
     }
 
     var idsHtml = '<div class="ld-ids">' +
+      renderVisitorBlock(lead) +
       (lead.client_id
         ? '<button type="button" class="ld-id-chip" data-copy="' + esc(lead.client_id) + '" title="Нажмите, чтобы скопировать ClientID"><small>ClientID</small><code>' + esc(lead.client_id) + '</code></button>'
         : '<div class="ld-help">ClientID: не пойман</div>') +
@@ -246,14 +534,18 @@
     var siteId = currentSiteId();
     if (!siteId) {
       renderSummary(null);
+      renderPatterns(null);
       renderLeadsTable([]);
       renderLeadSettings(null, '');
       return;
     }
     var seq = ++requestSeq;
-    var url = '/api/leads.php?site=' + encodeURIComponent(siteId) + '&t=' + Date.now();
+    var url = '/api/leads.php?site=' + encodeURIComponent(siteId) + '&pattern_scope=' + encodeURIComponent(currentPatternScope) + '&t=' + Date.now();
     if (currentFilter) url += '&status=' + encodeURIComponent(currentFilter);
     if (searchQuery) url += '&q=' + encodeURIComponent(searchQuery);
+    if (patternFilterField && patternFilterValue) {
+      url += '&filter_field=' + encodeURIComponent(patternFilterField) + '&filter_value=' + encodeURIComponent(patternFilterValue);
+    }
 
     try {
       var r = await fetch(url, { cache: 'no-store' });
@@ -261,6 +553,7 @@
       if (seq !== requestSeq) return;
       if (!r.ok || !d.ok) throw new Error(d.error || ('HTTP ' + r.status));
       renderSummary(d.summary);
+      renderPatterns(d.patterns || null);
       renderLeadsTable(d.leads);
       renderLeadSettings(d.settings, d.effective_ym_counter || '');
     } catch (e) {
@@ -290,6 +583,10 @@
       tr.outerHTML = renderLeadRow(d.lead);
       var freshTr = q('tr[data-lead-id="' + leadId + '"]');
       if (freshTr) setStatus(q('[data-lead-note]', freshTr), 'Сохранено ✓', 'ok');
+      // Refresh patterns silently when qualification status changes.
+      if (Object.prototype.hasOwnProperty.call(patch, 'status')) {
+        loadLeads();
+      }
     } catch (e) {
       setStatus(note, e.message || 'Ошибка сохранения', 'error');
     }
@@ -360,6 +657,24 @@
         loadLeads();
       });
     });
+
+    qa('.ld-scope-btn', panel).forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        qa('.ld-scope-btn', panel).forEach(function (b) { b.classList.remove('is-active'); });
+        btn.classList.add('is-active');
+        currentPatternScope = btn.dataset.ldScope || 'all';
+        loadLeads();
+      });
+    });
+
+    var patternsGrid = q('#ld-patterns-grid');
+    if (patternsGrid) {
+      patternsGrid.addEventListener('click', function (e) {
+        var rowBtn = e.target.closest('[data-pfield]');
+        if (!rowBtn) return;
+        applyPatternFilter(rowBtn.dataset.pfield, rowBtn.dataset.pval);
+      });
+    }
 
     var search = q('#ld-search');
     if (search) {
@@ -513,6 +828,12 @@
     var tbody = q('#ld-tbody');
     if (tbody) {
       tbody.addEventListener('click', async function (e) {
+        var pBtn = e.target.closest('[data-pfield]');
+        if (pBtn) {
+          applyPatternFilter(pBtn.dataset.pfield, pBtn.dataset.pval);
+          return;
+        }
+
         var copyBtn = e.target.closest('[data-copy]');
         if (copyBtn) {
           copyText(copyBtn.dataset.copy, copyBtn.querySelector('code') || copyBtn);
@@ -564,6 +885,9 @@
     });
 
     document.addEventListener('clickshot:site', function () {
+      patternFilterField = '';
+      patternFilterValue = '';
+      renderActivePatternChip();
       var leadsPanel = q('[data-tab-panel="leads"]');
       if (leadsPanel && !leadsPanel.hidden) loadLeads();
     });

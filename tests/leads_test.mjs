@@ -245,14 +245,32 @@ try {
   assert.equal(lead2Res.status, 201);
   const lead2Id = lead2Res.json.id;
 
-  // Lead #3 without ClientID and without yclid -> should become 'skipped' on qualification.
+  // Lead #3 without ClientID and without yclid + bot telemetry -> risk flags + patterns!
   const lead3Res = await api('/api/lead.php', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: 'https://client.example' },
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: 'https://client.example',
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/142.0.0.0 Safari/537.36',
+    },
     body: JSON.stringify({
       site: 'lead_site',
       form_name: 'Обратный звонок',
       fields: { 'Имя': 'Без ИД', 'Телефон': '+7 900 111-22-33' },
+      visitor: {
+        language: 'en-US',
+        timezone: 'UTC',
+        screen_w: 800,
+        screen_h: 600,
+        gpu_renderer: 'Google SwiftShader',
+        webdriver: true,
+        time_on_site: 1,
+        time_on_page: 1,
+        mouse_moves: 0,
+        scroll_events: 0,
+        key_strokes: 0,
+        touch_events: 0,
+      },
     }),
   });
   assert.equal(lead3Res.status, 201);
@@ -401,6 +419,41 @@ try {
   assert.equal(updated1.status, 'junk');
   assert.ok(updated1.comment.includes('Ошиблись номером, нецелевой'));
 
+  // 8b. Verify visitor telemetry, risk scoring, anti-fraud patterns & pattern filtering.
+  const botLead = afterTg.json.leads.find(l => l.id === lead3Id);
+  assert.equal(botLead.browser, 'HeadlessChrome 142');
+  assert.equal(botLead.os, 'Linux');
+  assert.equal(botLead.gpu_renderer, 'Google SwiftShader');
+  assert.equal(botLead.screen_res, '800x600');
+  assert.ok(botLead.fingerprint_hash.length === 12);
+  assert.ok(botLead.risk_score >= 80, 'Expected high bot risk score');
+  assert.ok(botLead.risk_flags.includes('webdriver'));
+  assert.ok(botLead.risk_flags.includes('headless_gpu'));
+  assert.ok(botLead.risk_flags.includes('instant_submit'));
+  assert.ok(botLead.risk_flags.includes('no_interaction'));
+
+  // Mark botLead as junk so junk patterns include it.
+  await api('/api/leads.php', {
+    method: 'PUT',
+    admin: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ site: 'lead_site', id: lead3Id, status: 'junk' }),
+  });
+
+  const junkPatternsRes = await api('/api/leads.php?site=lead_site&pattern_scope=junk', { admin: true });
+  assert.equal(junkPatternsRes.status, 200);
+  const pats = junkPatternsRes.json.patterns;
+  assert.equal(pats.scope, 'junk');
+  assert.equal(pats.scope_count, 2);
+  assert.ok(pats.dimensions.gpu.some(r => r.value === 'Google SwiftShader' && r.junk === 1));
+  assert.ok(pats.dimensions.risk_flag.some(r => r.value === 'headless_gpu'));
+  assert.equal(pats.hours.length, 24);
+
+  const filteredByGpu = await api('/api/leads.php?site=lead_site&filter_field=gpu&filter_value=Google%20SwiftShader', { admin: true });
+  assert.equal(filteredByGpu.status, 200);
+  assert.equal(filteredByGpu.json.leads.length, 1);
+  assert.equal(filteredByGpu.json.leads[0].id, lead3Id);
+
   // 9. CLI sync-metrika runs cleanly.
   const cliOut = execFileSync('php', [join(root, 'bin/leads.php'), 'sync-metrika', 'lead_site'], { env, encoding: 'utf8' });
   assert.ok(cliOut.includes('Done: synced=0 failed=0'));
@@ -428,16 +481,33 @@ try {
   };
   const sandbox = {
     URL,
+    Intl,
     Blob: class FakeBlob { constructor(parts) { this.text = parts.join(''); } },
     CSS: { escape: s => s },
     setTimeout: () => 0,
+    innerWidth: 1440,
+    innerHeight: 900,
+    devicePixelRatio: 2,
+    screen: { width: 1440, height: 900, colorDepth: 24 },
+    addEventListener: () => {},
     location: { href: 'https://client.example/landing?yclid=5544332211&utm_source=yandex&utm_campaign=brand', origin: 'https://client.example' },
     localStorage: {
       getItem: k => store.has(k) ? store.get(k) : null,
       setItem: (k, v) => store.set(k, String(v)),
       removeItem: k => store.delete(k),
     },
+    sessionStorage: {
+      getItem: () => null,
+      setItem: () => {},
+    },
     navigator: {
+      language: 'ru-RU',
+      languages: ['ru-RU', 'en-US'],
+      hardwareConcurrency: 8,
+      maxTouchPoints: 0,
+      platform: 'MacIntel',
+      webdriver: false,
+      cookieEnabled: true,
       sendBeacon: (url, blob) => { sentBeacons.push({ url, payload: JSON.parse(blob.text) }); return true; },
     },
     document: documentMock,
@@ -495,6 +565,10 @@ try {
     'Телефон': '+7 911 222-33-44',
     'Комментарий': 'Нужен расчёт',
   });
+  assert.equal(sentBeacons[0].payload.visitor.language, 'ru-RU');
+  assert.equal(sentBeacons[0].payload.visitor.screen_w, 1440);
+  assert.equal(sentBeacons[0].payload.visitor.cpu_cores, 8);
+  assert.equal(sentBeacons[0].payload.visitor.webdriver, false);
 
   // Login form (has password input) must be ignored.
   const loginForm = {
