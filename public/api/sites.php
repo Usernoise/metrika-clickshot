@@ -23,6 +23,7 @@ if ($method === 'GET') {
                 'tech' => (bool)($site['collect_tech'] ?? false),
             ],
             'slide_cookie' => slide_cookie_settings_from_row($site),
+            'leads' => lead_settings_for_admin($site['id']),
         ];
     }, all_sites());
 
@@ -55,6 +56,7 @@ if ($method === 'POST') {
         // Slide Cookie validation may fail after the site fields are valid.
         $settings = clean_collection_settings($input['collection'] ?? null);
         $slideCookie = clean_slide_cookie_settings($input['slide_cookie'] ?? null);
+        $leadSettings = array_key_exists('leads', $input) ? clean_lead_settings($input['leads']) : null;
         $pdo = db();
         $pdo->beginTransaction();
         $exists = $pdo->prepare('SELECT 1 FROM sites WHERE id=?');
@@ -98,6 +100,9 @@ if ($method === 'POST') {
         ]);
 
         save_consent_details($id, $slideCookie);
+        if ($leadSettings !== null) {
+            save_lead_settings($id, $leadSettings);
+        }
         $pdo->commit();
         respond_json(201, ['ok' => true, 'id' => $id]);
     } catch (Throwable $e) {
@@ -124,6 +129,10 @@ if ($method === 'PUT') {
 
         $settings = clean_collection_settings($input['collection'] ?? null, $site['collection']);
         $slideCookie = clean_slide_cookie_settings($input['slide_cookie'] ?? null, $site['slide_cookie']);
+        $leadSettingsRaw = lead_settings_raw($id);
+        $leadSettings = array_key_exists('leads', $input)
+            ? clean_lead_settings($input['leads'], $leadSettingsRaw)
+            : $leadSettingsRaw;
         $stmt = db()->prepare(
             'INSERT INTO site_collection_settings(
                 site_id, collect_pageviews, collect_pages, collect_referrers, collect_visits, collect_tech,
@@ -166,8 +175,16 @@ if ($method === 'PUT') {
             ':updated_at' => date(DATE_ATOM),
         ]);
         save_consent_details($id, $slideCookie);
+        if (array_key_exists('leads', $input)) {
+            save_lead_settings($id, $leadSettings);
+        }
         $pdo->commit();
-        respond_json(200, ['ok' => true, 'collection' => $settings, 'slide_cookie' => $slideCookie]);
+        respond_json(200, [
+            'ok' => true,
+            'collection' => $settings,
+            'slide_cookie' => $slideCookie,
+            'leads' => lead_settings_for_admin($id, $leadSettings),
+        ]);
     } catch (Throwable $e) {
         if (isset($pdo) && $pdo->inTransaction()) $pdo->rollBack();
         api_error($e);

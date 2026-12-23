@@ -47,3 +47,14 @@ if ($site['slide_cookie']['enabled']) {
 }
 
 readfile(dirname(__DIR__) . '/counter.js');
+
+$leadConfig = lead_settings_for_browser($site);
+if ($leadConfig['enabled']) {
+    echo 'window.__clickShotLeadsConfig=' . json_encode([
+        'site' => $siteId,
+        'ym_counter' => $leadConfig['ym_counter'],
+        'capture_selectors' => $leadConfig['capture_selectors'],
+        'ignore_selectors' => $leadConfig['ignore_selectors'],
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';';
+    readfile(dirname(__DIR__) . '/leads.js');
+}

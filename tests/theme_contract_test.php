@@ -34,6 +34,7 @@ expect_theme(!str_contains($themeCss, 'backdrop-filter: blur'), 'The theme uses 
 foreach ([
     'class="rail"',
     'data-neu-tab="stats"',
+    'data-neu-tab="leads"',
     'data-neu-tab="settings"',
     'data-neu-tab="cookie"',
     'id="neu-chart-svg"',
@@ -58,7 +59,7 @@ foreach ([
 }
 
 // Глифы пунктов рельса — контурные SVG-иконки, а не цветные квадратики.
-expect_theme(substr_count($dashboard, 'class="rail-ic"') === 4, 'The rail must use inline SVG icons');
+expect_theme(substr_count($dashboard, 'class="rail-ic"') === 5, 'The rail must use inline SVG icons');
 
 // Живой режим и счётчик «обновлено N назад» живут в теме.
 expect_theme(str_contains($themeJs, 'clickshot:stats'), 'The theme does not listen to statistics updates');

@@ -31,6 +31,13 @@ db()->exec('PRAGMA user_version=2');`],{env});
 execFileSync('php',[join(root,'bin/database.php'),'migrate'],{env});
 const upgraded=JSON.parse(execFileSync('php',['-r',`require ${JSON.stringify(join(root,'lib.php'))};echo json_encode(db()->query('SELECT pageviews,visits FROM daily_stats')->fetch());`],{env,encoding:'utf8'}));
 assert.deepEqual(upgraded,{pageviews:42,visits:7},'v2 to v3 must preserve existing statistics');
+// Model the immediately previous v3 schema: same aggregates & consent tables, no leads tables.
+execFileSync('php',['-r',`require ${JSON.stringify(join(root,'lib.php'))};
+foreach (['site_lead_settings','leads','lead_budget'] as $table) db()->exec('DROP TABLE '.$table);
+db()->exec('PRAGMA user_version=3');`],{env});
+execFileSync('php',[join(root,'bin/database.php'),'migrate'],{env});
+const upgradedV4=JSON.parse(execFileSync('php',['-r',`require ${JSON.stringify(join(root,'lib.php'))};echo json_encode(db()->query('SELECT pageviews,visits FROM daily_stats')->fetch());`],{env,encoding:'utf8'}));
+assert.deepEqual(upgradedV4,{pageviews:42,visits:7},'v3 to v4 must preserve existing statistics');
 const integrity=execFileSync('php',['-r',`require ${JSON.stringify(join(root,'lib.php'))};
 try {db()->exec("INSERT INTO source_event_daily_stats VALUES('missing','2026-01-01','source','goal',1,1)");exit(2);} catch(PDOException $e) {}
 db()->exec("DELETE FROM sites WHERE id='legacy'");

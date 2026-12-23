@@ -18,6 +18,7 @@
 :root{--ink:#0a0a0a;--muted:#737373;--line:#e5e5e5;--soft:#f5f5f5;--lime:#c5ff1a;--lime-soft:#f1ffcc;--danger:#b42318;--font:'Onest',sans-serif;--mono:'JetBrains Mono',monospace;--display:'Geologica',sans-serif}*{box-sizing:border-box}body.fc-app{margin:0;background:#fff;color:var(--ink);font:13px/1.5 var(--font)}button,input,select{font:inherit}button{cursor:pointer}.wrap{max-width:1280px;margin:auto;padding:0 32px}.app-nav{height:66px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}.brand{display:flex;align-items:center;gap:10px;font:600 15px var(--display)}.logo{width:30px;height:30px;background:var(--ink);color:var(--lime);display:grid;place-items:center;border-radius:7px;font:500 10px var(--mono);letter-spacing:-.1em}.nav-tag,.eyebrow,.label{font:500 10px var(--mono);letter-spacing:.09em;text-transform:uppercase}.nav-tag{color:var(--muted)}header{padding:48px 0 26px;display:flex;align-items:flex-end;justify-content:space-between;gap:24px;background-image:radial-gradient(#e5e5e5 .75px,transparent .75px);background-size:14px 14px;background-position:0 14px}h1,h2{font-family:var(--display);letter-spacing:-.035em}h1{font-size:38px;line-height:1;margin:8px 0 10px}.eyebrow{display:flex;align-items:center;gap:8px;color:#404040}.eyebrow:before{content:'';width:6px;height:6px;border-radius:50%;background:var(--lime);box-shadow:0 0 0 3px rgba(197,255,26,.35)}.muted{color:var(--muted);font-size:13px}.controls{display:flex;align-items:center;justify-content:flex-end;gap:7px;flex-wrap:wrap}.fc-input,select,input{border:1px solid #d4d4d4;border-radius:6px;background:#fff;padding:9px 10px;outline:none;min-height:36px}.fc-input:focus,select:focus,input:focus{border-color:var(--lime);box-shadow:0 0 0 3px rgba(197,255,26,.28)}#site{min-width:190px;font-weight:600}.fc-btn{border-radius:6px;padding:9px 12px;border:1px solid transparent;font-weight:500;min-height:36px;transition:.18s ease}.fc-btn:hover{transform:translateY(-1px)}.fc-btn-primary{background:var(--lime);border-color:var(--lime);color:#181b25}.fc-btn-outline{background:#fff;border-color:var(--line);color:#404040}.btn-delete{color:var(--danger);border-color:#f0c7c3;background:#fff}.main{padding:0 0 64px}.error{display:none;margin:0 0 16px;padding:11px 13px;border:1px solid #f0c7c3;border-radius:8px;background:#fff3f2;color:var(--danger);font:12px var(--mono)}.cards{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:16px}.card{padding:17px 18px;border-right:1px solid var(--line)}.card:last-child{border:0}.label{color:#737373}.value{font:600 30px/1 var(--display);margin-top:10px;letter-spacing:-.04em}.panel{border:1px solid var(--line);border-radius:12px;background:#fff;margin-bottom:16px;min-width:0}.panel-header{display:flex;justify-content:space-between;align-items:center;padding:13px 14px;border-bottom:1px solid var(--line);gap:12px}.panel-header h2,.panel h2{font-size:15px;margin:0}.panel-header .muted{font-size:11px}.chart-panel{padding-bottom:14px}.chart{margin:20px 16px 0;height:198px;display:flex;align-items:flex-end;gap:5px;border-bottom:1px solid #d4d4d4}.bar-wrap{flex:1;min-width:3px;height:100%;display:flex;align-items:flex-end;position:relative}.bar{width:100%;min-height:2px;background:#181b25;border-radius:3px 3px 0 0;transition:background .15s}.bar-wrap:hover .bar{background:var(--lime)}.bar-wrap:hover:after{content:attr(data-tip);position:absolute;left:50%;bottom:calc(100% + 7px);transform:translateX(-50%);padding:5px 7px;background:#181b25;color:#fff;border-radius:4px;white-space:nowrap;font:10px var(--mono);z-index:3}.btn-group{border:0;border-bottom:2px solid transparent;background:transparent;color:#737373;padding:7px 8px;font:10px var(--mono);text-transform:uppercase}.btn-group.active{color:#0a0a0a;border-color:var(--lime)}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.grid .panel{margin:0}.table-panel{overflow:hidden}.table-panel>h2{padding:14px 14px 6px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:9px 14px;border-bottom:1px solid #ededed;text-align:left}tbody tr:last-child td{border-bottom:0}th{font:500 10px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:#737373}th.num,td.num{text-align:right}.tech-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:16px}.collection-panel{padding:16px}.settings-head{padding-bottom:12px;border-bottom:1px dashed var(--line);margin-bottom:12px}.collection-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}.collection-item{border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;gap:8px;cursor:pointer;background:#fff;transition:border-color .15s}.collection-item:hover{border-color:#a3a3a3}.collection-item input{min-height:auto;width:15px;height:15px;margin:2px 0 0;accent-color:#a7dc00}.collection-item strong{display:block;font-size:12px}.collection-item span span{display:block;margin-top:3px;color:#737373;font-size:10px;line-height:1.35}.collection-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}.collection-status{font-size:11px;color:var(--muted)}.slide-grid{display:grid;grid-template-columns:1.15fr 1fr;gap:16px;padding:16px}.cookie-config{display:grid;grid-template-columns:1fr 1fr;gap:8px}.cookie-config label{display:grid;gap:4px;font:10px var(--mono);text-transform:uppercase;color:#525252}.cookie-config input{width:100%;padding:7px 8px;min-height:32px}.cookie-config .collection-item{font:12px var(--font);text-transform:none}.cookie-config[hidden]{display:none!important}.cookie-note{background:#fafafa;border-left:3px solid var(--lime);padding:10px 11px;color:#525252;font-size:11px}.site-form{display:grid;grid-template-columns:1fr 2fr auto;gap:8px;padding:14px}.snippet-wrap{padding:14px}.snippet{padding:13px;background:#181b25;color:#efffc7;border-radius:7px;font:11px/1.55 var(--mono);word-break:break-all}.snippet-actions{display:flex;justify-content:flex-end;margin-top:9px}.btn-copy{background:var(--lime);border:0;border-radius:6px;padding:8px 11px;color:#181b25;font-weight:500}.btn-copy.copied{background:#c5ff1a}.section-title{display:flex;justify-content:space-between;align-items:center;margin:32px 0 12px}.section-title h2{font-size:18px;margin:0}.section-title span{font:10px var(--mono);color:var(--muted);text-transform:uppercase}.add-panel{margin-top:32px}.add-panel h2,.snippet-panel h2{padding:14px 14px 0}#custom-range{gap:5px;align-items:center}.footnote{text-align:center;color:#737373;font:10px var(--mono);margin-top:24px}[hidden]{display:none!important}@media(max-width:980px){.collection-grid{grid-template-columns:repeat(2,1fr)}.slide-grid{grid-template-columns:1fr}.tech-grid{grid-template-columns:1fr}.wrap{padding:0 20px}}@media(max-width:680px){header{padding-top:34px;align-items:flex-start;flex-direction:column}h1{font-size:31px}.cards,.grid,.site-form{grid-template-columns:1fr}.card{border-right:0;border-bottom:1px solid var(--line)}.card:last-child{border-bottom:0}.controls{justify-content:flex-start}.collection-grid{grid-template-columns:1fr}.collection-footer{align-items:flex-start;flex-direction:column}.cookie-config{grid-template-columns:1fr}.wrap{padding:0 14px}.app-nav{height:56px}}
 </style>
 <link rel="stylesheet" href="/slide-cookie-admin.css?v=20261105">
+<link rel="stylesheet" href="/leads-admin.css?v=20261223">
 <style>
 .sc-preview{margin-top:12px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#f7f7f7}.sc-preview-head{display:flex;justify-content:space-between;align-items:center;padding:7px 9px;border-bottom:1px solid var(--line);font:10px var(--mono);color:var(--muted);letter-spacing:.06em;text-transform:uppercase}.sc-preview-stage{position:relative;min-height:330px;padding:20px;display:flex;align-items:center;justify-content:center;background:rgba(10,10,10,.55);backdrop-filter:blur(3px)}.sc-preview-dialog{width:min(100%,380px);padding:32px;background:#fff;border:1px solid rgba(10,10,10,.06);border-radius:22px;box-shadow:0 32px 64px rgba(10,10,10,.14)}.sc-preview-dialog h3{margin:0 0 10px;color:var(--sc-dark,#0a0a0a);font:600 22px/1.2 var(--display);letter-spacing:-.02em;text-align:center}.sc-preview-dialog p{margin:0 0 24px;color:#525252;font:14px/1.5 var(--font);text-align:center}.sc-preview-dialog a{color:#525252;text-decoration:underline;text-underline-offset:2px}.sc-preview-track{position:relative;height:60px;overflow:hidden;border-radius:999px;background:#f5f5f5;box-shadow:inset 0 0 0 1.5px #d4d4d4}.sc-preview-progress{position:absolute;top:5px;left:5px;width:50px;height:50px;border-radius:999px;background:var(--sc-accent,#c5ff1a)}.sc-preview-track-text{position:absolute;inset:0;padding-left:46px;display:flex;align-items:center;justify-content:center;color:#404040;font:500 14px var(--font);letter-spacing:-.01em}.sc-preview-knob{position:absolute;top:5px;left:5px;display:grid;place-items:center;width:50px;height:50px;border-radius:50%;background:var(--sc-dark,#0a0a0a);color:var(--sc-accent-text,#c5ff1a);box-shadow:0 6px 18px rgba(10,10,10,.18),0 1px 2px rgba(10,10,10,.12);font-size:20px}.sc-preview.is-off{opacity:.48}.sc-preview.is-off .sc-preview-stage:after{content:'Включите Slide Cookie для показа баннера';position:absolute;inset:auto 0 10px;text-align:center;font:10px var(--mono);color:#fff}
 .site-modal{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:20px;background:rgba(10,10,10,.44);backdrop-filter:blur(3px);opacity:0;transition:opacity .2s ease}.site-modal.is-open{opacity:1}.site-modal-card{width:min(100%,460px);padding:22px;border-radius:12px;background:#fff;box-shadow:0 24px 60px rgba(10,10,10,.22);transform:translateY(10px);transition:transform .22s ease}.site-modal.is-open .site-modal-card{transform:translateY(0)}.site-modal-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start}.site-modal-head h2{font-size:24px;margin:7px 0 0}.site-modal-close{width:28px;height:28px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--muted);font-size:21px;line-height:1}.site-modal-card>.muted{margin:14px 0 18px}.modal-field{display:grid;gap:6px;margin:12px 0;font:500 10px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:#404040}.modal-field span{font:400 10px var(--font);letter-spacing:0;text-transform:none;color:var(--muted)}.site-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
@@ -55,12 +56,14 @@ header { position:relative; margin:0 -36px; padding:50px 36px 32px; align-items:
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; transition-duration:.01ms!important; animation-duration:.01ms!important; } }
 </style>
 <script src="/admin-theme-neu.js" defer></script>
+<script src="/leads-admin.js?v=20261223" defer></script>
 </head>
 <body class="fc-app">
 <aside class="rail" aria-label="Разделы панели">
   <div class="rail-brand"><b>ClickShot</b><span>Metrika</span></div>
   <nav class="rail-nav">
     <button class="rail-item is-active" type="button" data-neu-tab="stats"><svg class="rail-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 19.5h17"></path><path d="M5 16.5l4.5-5.5 3.5 3.5L19 6.5"></path></svg>Статистика</button>
+    <button class="rail-item" type="button" data-neu-tab="leads"><svg class="rail-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"></rect><path d="M8 9h8"></path><path d="M8 13h8"></path><path d="M8 17h5"></path></svg>Заявки</button>
     <button class="rail-item" type="button" data-neu-tab="settings"><svg class="rail-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"></path><path d="M4 12h16"></path><path d="M4 17h16"></path><circle cx="9" cy="7" r="2.1"></circle><circle cx="15" cy="12" r="2.1"></circle><circle cx="8" cy="17" r="2.1"></circle></svg>Настройки счётчика</button>
     <button class="rail-item" type="button" data-neu-tab="cookie"><svg class="rail-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.2a8.8 8.8 0 1 0 8.8 8.8 3.6 3.6 0 0 1-4.6-4.6 3.6 3.6 0 0 1-4.2-4.2Z"></path><circle cx="9.2" cy="10.4" r="1"></circle><circle cx="13.6" cy="15.2" r="1"></circle><circle cx="8" cy="15.4" r="1"></circle></svg>Slide Cookie</button>
   </nav>
@@ -99,7 +102,7 @@ header { position:relative; margin:0 -36px; padding:50px 36px 32px; align-items:
 
 <main class="main">
 <div class="error" id="error"></div>
-<nav class="app-tabs" role="tablist" aria-label="Разделы счётчика"><button class="app-tab active" type="button" role="tab" aria-selected="true" data-tab="stats">Статистика</button><button class="app-tab" type="button" role="tab" aria-selected="false" data-tab="settings">Настройки счётчика</button><button class="app-tab" type="button" role="tab" aria-selected="false" data-tab="cookie">Slide Cookie</button></nav>
+<nav class="app-tabs" role="tablist" aria-label="Разделы счётчика"><button class="app-tab active" type="button" role="tab" aria-selected="true" data-tab="stats">Статистика</button><button class="app-tab" type="button" role="tab" aria-selected="false" data-tab="leads">Заявки</button><button class="app-tab" type="button" role="tab" aria-selected="false" data-tab="settings">Настройки счётчика</button><button class="app-tab" type="button" role="tab" aria-selected="false" data-tab="cookie">Slide Cookie</button></nav>
 <div class="app-tab-panel" data-tab-panel="stats" role="tabpanel">
 
 <section class="cards" id="metrics-cards" aria-label="Ключевые метрики">
@@ -271,6 +274,166 @@ header { position:relative; margin:0 -36px; padding:50px 36px 32px; align-items:
   </div>
 </section>
 </div>
+<div class="app-tab-panel" data-tab-panel="leads" role="tabpanel" hidden>
+<section id="leads-panel" class="ld-stack">
+  <div class="ld-banner-off" id="ld-banner-off" hidden>
+    <div>
+      <strong>Модуль сбора и оценки заявок выключен для этого сайта</strong>
+      <span>Включите его, чтобы счётчик начал автоматически перехватывать отправленные формы с ClientID и yclid.</span>
+    </div>
+    <button type="button" class="fc-btn fc-btn-primary" id="ld-quick-enable">Включить модуль заявок</button>
+  </div>
+
+  <section class="ld-summary" aria-label="Сводка по заявкам">
+    <div class="ld-stat"><div class="ld-stat-label">Всего заявок</div><div class="ld-stat-val" id="ld-sum-total">0</div><div class="ld-stat-sub">за всё время</div></div>
+    <div class="ld-stat"><div class="ld-stat-label">Новые</div><div class="ld-stat-val" id="ld-sum-new">0</div><div class="ld-stat-sub">ждут оценки</div></div>
+    <div class="ld-stat is-good"><div class="ld-stat-label">Качественные</div><div class="ld-stat-val" id="ld-sum-qualified">0</div><div class="ld-stat-sub" id="ld-sum-qualified-sub">пока не оценивались</div></div>
+    <div class="ld-stat is-bad"><div class="ld-stat-label">Некачественные</div><div class="ld-stat-val" id="ld-sum-junk">0</div><div class="ld-stat-sub">спам / нецелевые</div></div>
+    <div class="ld-stat is-info"><div class="ld-stat-label">В Яндекс.Метрике</div><div class="ld-stat-val" id="ld-sum-synced">0</div><div class="ld-stat-sub" id="ld-sum-synced-sub">очередь пуста</div></div>
+  </section>
+
+  <section class="ld-card">
+    <div class="ld-toolbar">
+      <div class="ld-filters" role="group" aria-label="Фильтр по статусу">
+        <button type="button" class="ld-filter-btn is-active" data-ld-filter="">Все</button>
+        <button type="button" class="ld-filter-btn" data-ld-filter="new">Новые</button>
+        <button type="button" class="ld-filter-btn" data-ld-filter="qualified">Качественные</button>
+        <button type="button" class="ld-filter-btn" data-ld-filter="junk">Некачественные</button>
+      </div>
+      <div class="ld-toolbar-right">
+        <input type="search" id="ld-search" class="ld-search" placeholder="Поиск: ФИО, телефон, поле, ClientID, yclid...">
+        <button type="button" class="fc-btn fc-btn-primary" id="ld-sync-now">Отправить в Метрику</button>
+        <button type="button" class="fc-btn fc-btn-outline" id="ld-export-cid" title="Скачать CSV качественных заявок по ClientID">CSV ClientID</button>
+        <button type="button" class="fc-btn fc-btn-outline" id="ld-export-yclid" title="Скачать CSV качественных заявок по yclid">CSV yclid</button>
+        <button type="button" class="fc-btn fc-btn-outline" id="ld-reload">Обновить</button>
+      </div>
+    </div>
+    <div class="ld-sync-bar" id="ld-sync-bar" role="status" aria-live="polite">Отмечайте качественные заявки — в Яндекс.Метрику передаются только ClientID / yclid, цель, время и сумма (без ФИО и телефонов).</div>
+    <div class="ld-table-wrap">
+      <table class="ld-table">
+        <thead>
+          <tr>
+            <th>Дата / источник</th>
+            <th>Контакты и все поля формы</th>
+            <th>ClientID / yclid / Метрика</th>
+            <th>Качество, сумма и комментарий</th>
+          </tr>
+        </thead>
+        <tbody id="ld-tbody"></tbody>
+      </table>
+      <div class="ld-empty" id="ld-empty" hidden>
+        <strong>Заявок пока нет</strong>
+        Как только на сайте отправят форму (при включённом модуле), заявка сразу появится здесь со всеми полями, ClientID и yclid.
+      </div>
+    </div>
+  </section>
+
+  <details class="ld-settings-details" id="ld-settings-details" open>
+    <summary class="ld-settings-summary">
+      <span>Настройки модуля заявок, Метрики, Telegram и инструкция</span>
+      <small>раскрыть / свернуть</small>
+    </summary>
+    <div class="ld-settings-body">
+      <div class="ld-guide">
+        <h3>Краткая инструкция: как это работает и что настроить</h3>
+        <div class="ld-guide-steps">
+          <div class="ld-guide-step">
+            <strong>1. Сбор заявок с сайта</strong>
+            Включите тумблер ниже и сохраните. Код счётчика на сайте менять не нужно — <code>counter.js</code> сам подгрузит перехватчик форм (<code>&lt;form&gt;</code>, Tilda, Contact Form 7, Elementor), сохранит <code>yclid</code> на 90 дней и прочитает <code>ClientID</code> Метрики. Для кастомных <code>&lt;div&gt;</code>-форм вызовите <code>ClickShotMetrika.lead({'Имя':'...', 'Телефон':'...'})</code>. Для форм в <code>iframe</code> (Marquiz, Bitrix24) отправьте webhook на URL ниже.
+          </div>
+          <div class="ld-guide-step">
+            <strong>2. Оценка клиентом (кабинет и Telegram)</strong>
+            Включите «Доступ клиента» — он получит отдельную ссылку только на заявки своего сайта без входа в админку. Дополнительно подключите Telegram-бота: заявки будут приходить в чат с кнопками «Качественная / Некачественная», а ответ (Reply) на сообщение бота автоматически сохранится как комментарий к заявке.
+          </div>
+          <div class="ld-guide-step">
+            <strong>3. Передача в Яндекс.Метрику</strong>
+            В Метрике включите <i>Настройки → Загрузка данных → Учёт офлайн-конверсий</i> и создайте JS-цель <code>qualified_lead</code>. Укажите номер счётчика и OAuth-токен (право <code>metrika:write</code>). В Метрику уходят только <code>ClientID</code>/<code>yclid</code>, цель, время и сумма — без телефонов и ФИО. Окно учёта Яндекса — 21 день с визита. Для автовыгрузки по крону: <code>php bin/leads.php sync-metrika</code>.
+          </div>
+        </div>
+      </div>
+
+      <label class="ld-check">
+        <input type="checkbox" id="ld-enabled">
+        <span>
+          <strong>Включить модуль сбора заявок</strong>
+          <span>Счётчик начнёт перехватывать отправленные формы на этом сайте и сохранять все заполненные поля, ClientID и yclid.</span>
+        </span>
+      </label>
+
+      <div class="ld-settings-grid">
+        <div class="ld-box">
+          <h3>Яндекс.Метрика (офлайн-конверсии)</h3>
+          <div class="ld-field-row2">
+            <label class="ld-field">Номер счётчика Метрики<input id="ld-ym-counter" inputmode="numeric" maxlength="15" placeholder="12345678"></label>
+            <label class="ld-field">OAuth-токен (<span id="ld-ym-token-badge">Не задан</span>)<input id="ld-ym-token" type="password" autocomplete="new-password" placeholder="y0_AgAAAA..."></label>
+          </div>
+          <label class="ld-check" id="ld-ym-token-clear-wrap" hidden><input type="checkbox" id="ld-ym-token-clear"><span><strong>Очистить сохранённый OAuth-токен</strong></span></label>
+          <div class="ld-field-row2">
+            <label class="ld-field">Цель качественной заявки<input id="ld-ym-qualified-goal" maxlength="128" value="qualified_lead" placeholder="qualified_lead"></label>
+            <label class="ld-field">Цель некачественной (опционально)<input id="ld-ym-junk-goal" maxlength="128" placeholder="Оставьте пустым для стратегий"></label>
+          </div>
+          <label class="ld-check"><input type="checkbox" id="ld-ym-auto-sync"><span><strong>Отправлять в Метрику сразу после оценки</strong><span>Если выключено — заявки копятся в очереди и уходят по кнопке «Отправить в Метрику» или по cron.</span></span></label>
+          <p class="ld-help">Если у заявки нет <code>ClientID</code>, но есть <code>yclid</code>, выгрузка автоматически отправит её отдельным пакетом по <code>YCLID</code>.</p>
+        </div>
+
+        <div class="ld-box">
+          <h3>Telegram-бот (оценка заявок в чате)</h3>
+          <label class="ld-check"><input type="checkbox" id="ld-tg-enabled"><span><strong>Отправлять новые заявки в Telegram</strong><span>С кнопками «Качественная / Некачественная» и поддержкой комментариев через Reply.</span></span></label>
+          <div class="ld-field-row2">
+            <label class="ld-field">Bot Token (<span id="ld-tg-token-badge">Не задан</span>)<input id="ld-tg-token" type="password" autocomplete="new-password" placeholder="123456:ABC-DEF..."></label>
+            <label class="ld-field">Chat ID (можно через запятую)<input id="ld-tg-chat-id" placeholder="123456789 или -100..."></label>
+          </div>
+          <label class="ld-check" id="ld-tg-token-clear-wrap" hidden><input type="checkbox" id="ld-tg-token-clear"><span><strong>Очистить сохранённый токен бота</strong></span></label>
+          <div class="ld-btn-row">
+            <button type="button" class="fc-btn fc-btn-outline" id="ld-tg-setup">Подключить webhook (для кнопок)</button>
+            <button type="button" class="fc-btn fc-btn-outline" id="ld-tg-test">Отправить тест</button>
+          </div>
+          <p class="ld-help" id="ld-tg-status" role="status" aria-live="polite">Создайте бота в @BotFather, узнайте Chat ID (например, через @userinfobot), сохраните настройки и нажмите «Подключить webhook».</p>
+        </div>
+
+        <div class="ld-box">
+          <h3>Отдельный кабинет клиента</h3>
+          <label class="ld-check"><input type="checkbox" id="ld-client-enabled"><span><strong>Включить доступ клиента по секретной ссылке</strong><span>Клиент увидит только заявки этого сайта и сможет ставить «Качественная / Некачественная», сумму и комментарий.</span></span></label>
+          <div id="ld-client-url-wrap" hidden>
+            <label class="ld-field">Ссылка для клиента
+              <div class="ld-copy-row">
+                <input id="ld-client-url" type="text" readonly>
+                <button type="button" class="fc-btn fc-btn-outline" id="ld-client-copy">Копировать</button>
+                <a class="fc-btn fc-btn-outline" id="ld-client-open" href="#" target="_blank" rel="noopener noreferrer" style="text-decoration:none">Открыть</a>
+              </div>
+            </label>
+            <div class="ld-btn-row" style="margin-top:8px">
+              <button type="button" class="ld-btn-sm" id="ld-client-regen">Перегенерировать ссылку</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="ld-box">
+          <h3>Webhook для iframe-форм и тонкая настройка</h3>
+          <label class="ld-field">Webhook URL (POST JSON или form-data)
+            <div class="ld-copy-row">
+              <input id="ld-webhook-url" type="text" readonly placeholder="Появится после включения модуля">
+              <button type="button" class="fc-btn fc-btn-outline" id="ld-webhook-copy">Копировать</button>
+            </div>
+          </label>
+          <div class="ld-btn-row">
+            <button type="button" class="ld-btn-sm" id="ld-webhook-regen">Сменить токен вебхука</button>
+          </div>
+          <div class="ld-field-row2">
+            <label class="ld-field">Доп. CSS-селекторы форм<input id="ld-capture-selectors" placeholder=".my-lead-form, #order-form"></label>
+            <label class="ld-field">Игнорировать формы<input id="ld-ignore-selectors" placeholder=".newsletter-form, #calc"></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="ld-settings-footer">
+        <span class="collection-status" id="ld-settings-status" role="status" aria-live="polite"></span>
+        <button type="button" class="fc-btn fc-btn-primary" id="ld-save-settings">Сохранить настройки заявок</button>
+      </div>
+    </div>
+  </details>
+</section>
+</div>
 <p class="footnote">ClickShot Metrika · Агрегированная аналитика без пользовательских идентификаторов</p>
 </main>
 </div>
@@ -295,6 +458,7 @@ let latestStatsData = null;
 const THEME_STORAGE_KEY = 'clickshot:admin-theme';
 const TAB_TITLES = {
   stats: 'Статистика сайта',
+  leads: 'Заявки и качество',
   settings: 'Настройки счётчика',
   cookie: 'Slide Cookie'
 };
@@ -344,6 +508,7 @@ function switchTab(tab){
   document.querySelectorAll('#days, #custom-range').forEach(element => {
     element.hidden = tab !== 'stats';
   });
+  document.dispatchEvent(new CustomEvent('clickshot:tab', {detail: {tab}}));
 }
 
 // Дельты KPI к предыдущему периоду той же длины.
@@ -450,6 +615,7 @@ async function loadSites(){
     
     const sites = (d && d.sites) ? d.sites.filter(s => s.is_active) : [];
     sitesById = Object.fromEntries(sites.map(s => [s.id, s]));
+    window.clickshotSitesById = sitesById;
     
     select.innerHTML = sites.map(s => {
       const label = s.name ? esc(s.name) : esc(s.id);
@@ -467,6 +633,7 @@ async function loadSites(){
   renderCollectionSettings();
   renderSlideCookieSettings();
   updateSnippet();
+  document.dispatchEvent(new CustomEvent('clickshot:site', {detail: {site: sitesById[document.querySelector('#site').value] || null}}));
 }
 
 function renderCollectionSettings(){
@@ -729,6 +896,7 @@ function selectSite(){
   const checkStatus = document.querySelector('#check-install-status');
   checkStatus.textContent = '';
   checkStatus.className = 'snippet-status';
+  document.dispatchEvent(new CustomEvent('clickshot:site', {detail: {site: sitesById[document.querySelector('#site').value] || null}}));
   loadStats();
 }
 document.querySelector('#site').addEventListener('change', selectSite);

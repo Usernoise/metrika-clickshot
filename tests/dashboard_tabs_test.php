@@ -12,6 +12,7 @@ function expect_dashboard(bool $condition, string $message): void
 }
 
 expect_dashboard(substr_count($html, 'data-tab="stats"') === 1, 'Statistics tab is missing');
+expect_dashboard(substr_count($html, 'data-tab="leads"') === 1, 'Leads tab is missing');
 expect_dashboard(substr_count($html, 'data-tab="settings"') === 1, 'Settings tab is missing');
 expect_dashboard(substr_count($html, 'data-tab="cookie"') === 1, 'Slide Cookie tab is missing');
 expect_dashboard(substr_count($html, 'id="delete-site"') === 1, 'Counter deletion must be available only once');

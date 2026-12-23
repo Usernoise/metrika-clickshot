@@ -12,8 +12,9 @@ function app_config(): array
 }
 
 require_once __DIR__ . '/consent.php';
+require_once __DIR__ . '/leads.php';
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 function db(bool $forMigration = false): PDO
 {
@@ -276,6 +277,7 @@ SQL);
     );
     $pdo->exec('CREATE TABLE IF NOT EXISTS ingest_budget (site_id TEXT PRIMARY KEY, minute INTEGER NOT NULL, hits INTEGER NOT NULL)');
     migrate_consent($pdo);
+    migrate_leads($pdo);
     // Triggers protect both old and newly created tables without rewriting history.
     foreach (site_data_tables() as $table) {
         $pdo->exec("CREATE TRIGGER IF NOT EXISTS guard_{$table} BEFORE INSERT ON {$table}
@@ -298,7 +300,8 @@ function site_data_tables(): array
         'referrer_daily_stats', 'browser_daily_stats', 'os_daily_stats', 'device_daily_stats',
         'event_daily_stats', 'source_page_daily_stats', 'source_browser_daily_stats',
         'source_os_daily_stats', 'source_device_daily_stats', 'source_event_daily_stats',
-        'campaign_daily_stats', 'ingest_budget', 'site_consent_settings', 'consent_documents', 'consent_receipts', 'consent_budget'];
+        'campaign_daily_stats', 'ingest_budget', 'site_consent_settings', 'consent_documents', 'consent_receipts', 'consent_budget',
+        'site_lead_settings', 'leads', 'lead_budget'];
 }
 
 function api_error(Throwable $error): never
