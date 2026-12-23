@@ -14,7 +14,7 @@ function app_config(): array
 require_once __DIR__ . '/consent.php';
 require_once __DIR__ . '/leads.php';
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 function db(bool $forMigration = false): PDO
 {
@@ -301,7 +301,7 @@ function site_data_tables(): array
         'event_daily_stats', 'source_page_daily_stats', 'source_browser_daily_stats',
         'source_os_daily_stats', 'source_device_daily_stats', 'source_event_daily_stats',
         'campaign_daily_stats', 'ingest_budget', 'site_consent_settings', 'consent_documents', 'consent_receipts', 'consent_budget',
-        'site_lead_settings', 'leads', 'lead_budget'];
+        'site_lead_settings', 'leads', 'lead_budget', 'lead_auth_budget'];
 }
 
 function api_error(Throwable $error): never

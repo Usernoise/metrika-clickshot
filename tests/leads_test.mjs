@@ -88,11 +88,12 @@ async function api(path, options = {}) {
     headers.Authorization = authHeader;
     headers.Origin = phpBase;
   }
-  const resp = await fetch(`${phpBase}${path}`, { ...options, headers });
+  const resp = await fetch(`${phpBase}${path}`, { redirect: options.redirect || 'follow', ...options, headers });
   const text = await resp.text();
   let json = null;
   try { json = JSON.parse(text); } catch (_) {}
-  return { status: resp.status, text, json };
+  const setCookie = typeof resp.headers.getSetCookie === 'function' ? resp.headers.getSetCookie() : [];
+  return { status: resp.status, text, json, headers: resp.headers, setCookie };
 }
 
 try {
@@ -309,6 +310,73 @@ try {
     body: JSON.stringify({ id: lead1Id }),
   });
   assert.equal(clientDelete.status, 403);
+
+  // 6b. Password-protected client portal: cookie session, API enforcement, site isolation & session revocation.
+  const shortWithoutPwd = await api('/leads.php?site=lead_site');
+  assert.equal(shortWithoutPwd.status, 403, 'Short ?site= link must be rejected when no password is set');
+
+  const setPwdRes = await api('/api/sites.php', {
+    method: 'PUT',
+    admin: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'lead_site', leads: { client_access_enabled: true, client_password: 'ClientPass2026!' } }),
+  });
+  assert.equal(setPwdRes.status, 200);
+  assert.equal(setPwdRes.json.leads.client_password_configured, true);
+  assert.equal(setPwdRes.json.leads.client_password_hash, undefined);
+
+  // Once password is set, token alone must NOT unlock API without session cookie!
+  const tokenBlocked = await api(`/api/leads.php?token=${clientToken}`);
+  assert.equal(tokenBlocked.status, 401);
+
+  const loginPage = await api('/leads.php?site=lead_site');
+  assert.equal(loginPage.status, 200);
+  assert.ok(loginPage.text.includes('name="password"'));
+
+  const wrongPwd = await api('/leads.php?site=lead_site', {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: phpBase },
+    body: 'password=WrongPassword',
+  });
+  assert.equal(wrongPwd.status, 401);
+
+  const okLogin = await api('/leads.php?site=lead_site', {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Origin: phpBase },
+    body: 'password=' + encodeURIComponent('ClientPass2026!'),
+  });
+  assert.equal(okLogin.status, 303);
+  const cookiePair = (okLogin.setCookie.find(c => c.startsWith('cs_lead_session=')) || '').split(';')[0];
+  assert.ok(cookiePair.startsWith('cs_lead_session='), 'Expected HttpOnly client session cookie');
+
+  // Authenticated client can view portal, read leads + patterns, and update comments/status.
+  const authedPortal = await api('/leads.php?site=lead_site', { headers: { Cookie: cookiePair } });
+  assert.equal(authedPortal.status, 200);
+  assert.ok(authedPortal.text.includes('Заявки сайта'));
+
+  const authedList = await api('/api/leads.php?client=1&site=lead_site', { headers: { Cookie: cookiePair } });
+  assert.equal(authedList.status, 200);
+  assert.equal(authedList.json.leads.length, 3);
+  assert.equal(authedList.json.settings, undefined);
+  assert.ok(authedList.json.patterns);
+
+  // Client session cannot read another site or admin endpoints.
+  const otherSiteAttempt = await api('/api/leads.php?client=1&site=other_site', { headers: { Cookie: cookiePair } });
+  assert.equal(otherSiteAttempt.status, 401);
+  const adminAttempt = await api('/api/sites.php', { headers: { Cookie: cookiePair } });
+  assert.equal(adminAttempt.status, 401);
+
+  // Changing password immediately invalidates existing client session cookie.
+  await api('/api/sites.php', {
+    method: 'PUT',
+    admin: true,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'lead_site', leads: { client_password: 'NewPassword999' } }),
+  });
+  const revokedRes = await api('/api/leads.php?client=1&site=lead_site', { headers: { Cookie: cookiePair } });
+  assert.equal(revokedRes.status, 401, 'Old session cookie must be invalidated after password change');
 
   // Qualify lead #2 (yclid only) and lead #3 (no IDs).
   await api('/api/leads.php', {

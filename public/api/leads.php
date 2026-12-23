@@ -7,13 +7,26 @@ header('Cache-Control: no-store');
 
 $method = $_SERVER['REQUEST_METHOD'];
 $clientToken = trim((string)($_GET['token'] ?? ($_SERVER['HTTP_X_LEADS_TOKEN'] ?? '')));
-$isClientMode = $clientToken !== '';
+$clientFlag = (string)($_GET['client'] ?? ($_SERVER['HTTP_X_LEADS_CLIENT'] ?? '')) === '1';
+$isClientMode = $clientToken !== '' || $clientFlag;
 
 $site = null;
 if ($isClientMode) {
-    $site = site_by_client_token($clientToken);
-    if (!$site) {
-        respond_json(403, ['ok' => false, 'error' => 'Неверная или отключённая ссылка доступа']);
+    if ($clientToken !== '') {
+        $site = site_by_client_token($clientToken);
+        if (!$site) {
+            respond_json(403, ['ok' => false, 'error' => 'Неверная или отключённая ссылка доступа']);
+        }
+        $clientSettings = lead_settings_raw($site['id']);
+        if ($clientSettings['client_password_hash'] !== '' && !lead_client_session_site($site['id'])) {
+            respond_json(401, ['ok' => false, 'error' => 'Требуется вход по паролю']);
+        }
+    } else {
+        $requestedSite = clean_site_id($_GET['site'] ?? '');
+        $site = lead_client_session_site($requestedSite !== '' ? $requestedSite : null);
+        if (!$site) {
+            respond_json(401, ['ok' => false, 'error' => 'Сессия истекла, войдите заново']);
+        }
     }
     if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
         require_admin_origin();
@@ -78,15 +91,15 @@ try {
             'offset' => (int)($_GET['offset'] ?? 0),
         ]);
 
+        $patternScope = (string)($_GET['pattern_scope'] ?? 'all');
         $response = [
             'ok' => true,
             'site' => ['id' => $site['id'], 'name' => $site['name']],
             'leads' => $result['leads'],
             'summary' => $result['summary'],
+            'patterns' => leads_patterns($site['id'], $patternScope),
         ];
         if (!$isClientMode) {
-            $patternScope = (string)($_GET['pattern_scope'] ?? 'all');
-            $response['patterns'] = leads_patterns($site['id'], $patternScope);
             $response['settings'] = lead_settings_for_admin($site['id']);
             $response['effective_ym_counter'] = lead_effective_ym_counter($site, lead_settings_raw($site['id']));
         }
@@ -119,7 +132,7 @@ try {
                         'text' => lead_telegram_message_text($site, $lead),
                         'parse_mode' => 'HTML',
                         'disable_web_page_preview' => true,
-                        'reply_markup' => lead_telegram_keyboard($lead, lead_portal_url($settings, lead_public_base_url())),
+                        'reply_markup' => lead_telegram_keyboard($lead, lead_portal_url($settings, lead_public_base_url(), $site['id'])),
                     ]);
                 } catch (Throwable $_) {
                 }

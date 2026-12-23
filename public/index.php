@@ -56,7 +56,7 @@ header { position:relative; margin:0 -36px; padding:50px 36px 32px; align-items:
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; transition-duration:.01ms!important; animation-duration:.01ms!important; } }
 </style>
 <script src="/admin-theme-neu.js" defer></script>
-<script src="/leads-admin.js?v=20261223b" defer></script>
+<script src="/leads-admin.js?v=20261223c" defer></script>
 </head>
 <body class="fc-app">
 <aside class="rail" aria-label="Разделы панели">
@@ -421,7 +421,14 @@ header { position:relative; margin:0 -36px; padding:50px 36px 32px; align-items:
 
         <div class="ld-box">
           <h3>Отдельный кабинет клиента</h3>
-          <label class="ld-check"><input type="checkbox" id="ld-client-enabled"><span><strong>Включить доступ клиента по секретной ссылке</strong><span>Клиент увидит только заявки этого сайта и сможет ставить «Качественная / Некачественная», сумму и комментарий.</span></span></label>
+          <label class="ld-check"><input type="checkbox" id="ld-client-enabled"><span><strong>Включить отдельный кабинет заявок для клиента</strong><span>Клиент увидит только заявки этого сайта (без админки и чужих проектов), сможет ставить «Качественная / Некачественная», сумму и комментарий.</span></span></label>
+          <label class="ld-field">Пароль для входа клиента (<span id="ld-client-pwd-badge">Не задан</span>)
+            <div class="ld-copy-row">
+              <input id="ld-client-password" type="text" autocomplete="new-password" maxlength="128" placeholder="Введите пароль (от 4 симв.) или нажмите «Сгенерировать»">
+              <button type="button" class="fc-btn fc-btn-outline" id="ld-client-gen-pwd">Сгенерировать</button>
+            </div>
+          </label>
+          <label class="ld-check" id="ld-client-pwd-clear-wrap" hidden><input type="checkbox" id="ld-client-pwd-clear"><span><strong>Убрать пароль (оставить вход только по секретной ссылке)</strong></span></label>
           <div id="ld-client-url-wrap" hidden>
             <label class="ld-field">Ссылка для клиента
               <div class="ld-copy-row">
@@ -431,9 +438,11 @@ header { position:relative; margin:0 -36px; padding:50px 36px 32px; align-items:
               </div>
             </label>
             <div class="ld-btn-row" style="margin-top:8px">
-              <button type="button" class="ld-btn-sm" id="ld-client-regen">Перегенерировать ссылку</button>
+              <button type="button" class="ld-btn-sm" id="ld-client-copy-invite">Скопировать доступ для клиента</button>
+              <button type="button" class="ld-btn-sm" id="ld-client-regen">Сбросить сессии / сменить ссылку</button>
             </div>
           </div>
+          <p class="ld-help">Смена пароля или сброс ссылки мгновенно завершает все активные сессии клиента.</p>
         </div>
 
         <div class="ld-box">

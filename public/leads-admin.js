@@ -480,6 +480,24 @@
     tbody.innerHTML = latestLeads.map(renderLeadRow).join('');
   }
 
+  var lastSavedClientPassword = '';
+
+  function generateReadablePassword() {
+    var alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+    var bytes = new Uint8Array(12);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    var out = [];
+    for (var j = 0; j < bytes.length; j++) {
+      if (j === 4 || j === 8) out.push('-');
+      out.push(alphabet[bytes[j] % alphabet.length]);
+    }
+    return out.join('');
+  }
+
   function renderLeadSettings(settings, effectiveCounter) {
     var s = settings || {};
     var enabled = !!s.enabled;
@@ -511,16 +529,30 @@
     q('#ld-tg-chat-id').value = s.telegram_chat_id || '';
 
     q('#ld-client-enabled').checked = !!s.client_access_enabled;
+    var pwdConfigured = !!s.client_password_configured;
+    q('#ld-client-pwd-badge').textContent = pwdConfigured ? 'Пароль установлен' : 'Не задан';
+    q('#ld-client-password').value = '';
+    q('#ld-client-password').placeholder = pwdConfigured
+      ? 'Пароль установлен (введите новый для замены)'
+      : 'Введите пароль (от 4 симв.) или нажмите «Сгенерировать»';
+    q('#ld-client-pwd-clear').checked = false;
+    q('#ld-client-pwd-clear-wrap').hidden = !pwdConfigured;
+
     var origin = location.origin;
-    var portalUrl = (s.client_access_enabled && s.client_access_token)
-      ? origin + '/leads.php?token=' + encodeURIComponent(s.client_access_token)
-      : '';
+    var siteId = currentSiteId();
+    var portalUrl = '';
+    if (s.client_access_enabled) {
+      if (pwdConfigured && siteId) {
+        portalUrl = origin + '/leads.php?site=' + encodeURIComponent(siteId);
+      } else if (s.client_access_token) {
+        portalUrl = origin + '/leads.php?token=' + encodeURIComponent(s.client_access_token);
+      }
+    }
     q('#ld-client-url').value = portalUrl;
     q('#ld-client-url-wrap').hidden = !portalUrl;
     var openLink = q('#ld-client-open');
     if (openLink) openLink.href = portalUrl || '#';
 
-    var siteId = currentSiteId();
     var webhookUrl = (siteId && s.webhook_token)
       ? origin + '/api/lead-webhook.php?site=' + encodeURIComponent(siteId) + '&token=' + encodeURIComponent(s.webhook_token)
       : '';
@@ -610,6 +642,8 @@
       clear_telegram_bot_token: q('#ld-tg-token-clear').checked,
       telegram_chat_id: q('#ld-tg-chat-id').value.trim(),
       client_access_enabled: q('#ld-client-enabled').checked,
+      client_password: q('#ld-client-password').value.trim(),
+      clear_client_password: q('#ld-client-pwd-clear').checked,
       capture_selectors: q('#ld-capture-selectors').value.trim(),
       ignore_selectors: q('#ld-ignore-selectors').value.trim()
     }, extraFlags || {});
@@ -629,8 +663,10 @@
       }
       var site = currentSiteObj();
       var eff = (d.leads && d.leads.ym_counter) || (site && site.slide_cookie && site.slide_cookie.ym_counter) || '';
+      if (payload.clear_client_password) lastSavedClientPassword = '';
+      else if (payload.client_password) lastSavedClientPassword = payload.client_password;
       renderLeadSettings(d.leads, eff);
-      setStatus(status, 'Настройки сохранены. Изменения сразу применяются к счётчику.', 'ok');
+      setStatus(status, 'Настройки сохранены.' + (payload.client_password ? ' Пароль клиента обновлён — можно скопировать доступ.' : ' Изменения сразу применяются к счётчику.'), 'ok');
     } catch (e) {
       setStatus(status, e.message || 'Ошибка сохранения', 'error');
     } finally {
@@ -700,6 +736,29 @@
 
     var saveSettingsBtn = q('#ld-save-settings');
     if (saveSettingsBtn) saveSettingsBtn.addEventListener('click', function () { saveLeadSettings(); });
+
+    var genPwdBtn = q('#ld-client-gen-pwd');
+    if (genPwdBtn) {
+      genPwdBtn.addEventListener('click', function () {
+        q('#ld-client-enabled').checked = true;
+        q('#ld-client-pwd-clear').checked = false;
+        q('#ld-client-password').value = generateReadablePassword();
+        setStatus(q('#ld-settings-status'), 'Пароль сгенерирован — нажмите «Сохранить настройки заявок», чтобы применить его.', '');
+      });
+    }
+
+    var copyInvite = q('#ld-client-copy-invite');
+    if (copyInvite) {
+      copyInvite.addEventListener('click', function () {
+        var url = q('#ld-client-url').value;
+        if (!url) return;
+        var site = currentSiteObj();
+        var title = site && site.name ? site.name : currentSiteId();
+        var pwd = q('#ld-client-password').value.trim() || lastSavedClientPassword;
+        var text = 'Кабинет заявок сайта ' + title + '\nСсылка: ' + url + (pwd ? ('\nПароль: ' + pwd) : '');
+        copyText(text, copyInvite);
+      });
+    }
 
     var regenClient = q('#ld-client-regen');
     if (regenClient) {
@@ -885,6 +944,7 @@
     });
 
     document.addEventListener('clickshot:site', function () {
+      lastSavedClientPassword = '';
       patternFilterField = '';
       patternFilterValue = '';
       renderActivePatternChip();

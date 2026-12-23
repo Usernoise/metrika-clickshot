@@ -29,7 +29,7 @@ try {
 
     $update = json_input(65536);
     $botToken = $settings['telegram_bot_token'];
-    $portalUrl = lead_portal_url($settings, lead_public_base_url());
+    $portalUrl = lead_portal_url($settings, lead_public_base_url(), $siteId);
 
     // 1. Inline button click: lead:q:{id} / lead:j:{id} / lead:n:{id}
     if (isset($update['callback_query']) && is_array($update['callback_query'])) {

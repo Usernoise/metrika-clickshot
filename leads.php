@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS site_lead_settings (
     telegram_webhook_secret TEXT NOT NULL DEFAULT '',
     client_access_enabled INTEGER NOT NULL DEFAULT 0,
     client_access_token TEXT NOT NULL DEFAULT '',
+    client_password_hash TEXT NOT NULL DEFAULT '',
     webhook_token TEXT NOT NULL DEFAULT '',
     capture_selectors TEXT NOT NULL DEFAULT '',
     ignore_selectors TEXT NOT NULL DEFAULT '',
@@ -89,7 +90,18 @@ CREATE TABLE IF NOT EXISTS lead_budget (
     minute INTEGER NOT NULL,
     hits INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS lead_auth_budget (
+    site_id TEXT PRIMARY KEY,
+    minute INTEGER NOT NULL,
+    hits INTEGER NOT NULL
+);
 SQL);
+
+    $existingSettingsCols = array_column($pdo->query('PRAGMA table_info(site_lead_settings)')->fetchAll(), 'name');
+    if (!in_array('client_password_hash', $existingSettingsCols, true)) {
+        $pdo->exec("ALTER TABLE site_lead_settings ADD COLUMN client_password_hash TEXT NOT NULL DEFAULT ''");
+    }
 
     $existingCols = array_column($pdo->query('PRAGMA table_info(leads)')->fetchAll(), 'name');
     $v5Columns = [
@@ -137,6 +149,7 @@ function lead_settings_defaults(): array
         'telegram_webhook_secret' => '',
         'client_access_enabled' => false,
         'client_access_token' => '',
+        'client_password_hash' => '',
         'webhook_token' => '',
         'capture_selectors' => '',
         'ignore_selectors' => '',
@@ -169,6 +182,7 @@ function lead_settings_raw(string $siteId): array
         'telegram_webhook_secret' => (string)$row['telegram_webhook_secret'],
         'client_access_enabled' => (bool)$row['client_access_enabled'],
         'client_access_token' => (string)$row['client_access_token'],
+        'client_password_hash' => (string)($row['client_password_hash'] ?? ''),
         'webhook_token' => (string)$row['webhook_token'],
         'capture_selectors' => (string)$row['capture_selectors'],
         'ignore_selectors' => (string)$row['ignore_selectors'],
@@ -190,6 +204,7 @@ function lead_settings_for_admin(string $siteId, ?array $raw = null): array
         'telegram_chat_id' => $s['telegram_chat_id'],
         'client_access_enabled' => $s['client_access_enabled'],
         'client_access_token' => $s['client_access_token'],
+        'client_password_configured' => $s['client_password_hash'] !== '',
         'webhook_token' => $s['webhook_token'],
         'capture_selectors' => $s['capture_selectors'],
         'ignore_selectors' => $s['ignore_selectors'],
@@ -302,6 +317,19 @@ function clean_lead_settings(mixed $value, ?array $fallback = null): array
         }
     }
 
+    if (($value['clear_client_password'] ?? false) === true) {
+        $settings['client_password_hash'] = '';
+    } elseif (array_key_exists('client_password', $value)) {
+        $pwd = input_string($value['client_password'], 'client_password', 128);
+        if ($pwd !== '') {
+            if (mb_strlen($pwd) < 4) {
+                $errors[] = 'пароль клиента должен содержать минимум 4 символа';
+            } else {
+                $settings['client_password_hash'] = password_hash($pwd, PASSWORD_DEFAULT);
+            }
+        }
+    }
+
     if (($value['regenerate_client_token'] ?? false) === true || ($settings['client_access_enabled'] && $settings['client_access_token'] === '')) {
         $settings['client_access_token'] = lead_random_token(20);
     }
@@ -325,11 +353,11 @@ function save_lead_settings(string $siteId, array $settings): void
         'INSERT INTO site_lead_settings(
             site_id, enabled, ym_counter, ym_oauth_token, ym_qualified_goal, ym_junk_goal, ym_auto_sync,
             telegram_enabled, telegram_bot_token, telegram_chat_id, telegram_webhook_secret,
-            client_access_enabled, client_access_token, webhook_token, capture_selectors, ignore_selectors, updated_at
+            client_access_enabled, client_access_token, client_password_hash, webhook_token, capture_selectors, ignore_selectors, updated_at
         ) VALUES(
             :site_id, :enabled, :ym_counter, :ym_oauth_token, :ym_qualified_goal, :ym_junk_goal, :ym_auto_sync,
             :telegram_enabled, :telegram_bot_token, :telegram_chat_id, :telegram_webhook_secret,
-            :client_access_enabled, :client_access_token, :webhook_token, :capture_selectors, :ignore_selectors, :updated_at
+            :client_access_enabled, :client_access_token, :client_password_hash, :webhook_token, :capture_selectors, :ignore_selectors, :updated_at
         )
         ON CONFLICT(site_id) DO UPDATE SET
             enabled = excluded.enabled,
@@ -344,6 +372,7 @@ function save_lead_settings(string $siteId, array $settings): void
             telegram_webhook_secret = excluded.telegram_webhook_secret,
             client_access_enabled = excluded.client_access_enabled,
             client_access_token = excluded.client_access_token,
+            client_password_hash = excluded.client_password_hash,
             webhook_token = excluded.webhook_token,
             capture_selectors = excluded.capture_selectors,
             ignore_selectors = excluded.ignore_selectors,
@@ -363,6 +392,7 @@ function save_lead_settings(string $siteId, array $settings): void
         ':telegram_webhook_secret' => $settings['telegram_webhook_secret'],
         ':client_access_enabled' => (int)$settings['client_access_enabled'],
         ':client_access_token' => $settings['client_access_token'],
+        ':client_password_hash' => $settings['client_password_hash'],
         ':webhook_token' => $settings['webhook_token'],
         ':capture_selectors' => $settings['capture_selectors'],
         ':ignore_selectors' => $settings['ignore_selectors'],
@@ -385,6 +415,116 @@ function site_by_client_token(string $token): ?array
         return null;
     }
     return site_by_id($siteId);
+}
+
+const LEAD_CLIENT_COOKIE = 'cs_lead_session';
+
+function lead_client_signing_key(array $settings): string
+{
+    $secret = (string)(app_config()['dashboard_password'] ?? 'clickshot');
+    return hash('sha256', $secret . '|' . $settings['client_access_token'] . '|' . $settings['client_password_hash']);
+}
+
+function lead_b64url_encode(string $data): string
+{
+    return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
+}
+
+function lead_b64url_decode(string $data): string
+{
+    $pad = strlen($data) % 4;
+    if ($pad > 0) $data .= str_repeat('=', 4 - $pad);
+    $decoded = base64_decode(strtr($data, '-_', '+/'), true);
+    return $decoded === false ? '' : $decoded;
+}
+
+function lead_client_issue_cookie(string $siteId, array $settings): void
+{
+    $exp = time() + 30 * 86400;
+    $payload = lead_b64url_encode(json_encode(['site' => $siteId, 'exp' => $exp], JSON_THROW_ON_ERROR));
+    $sig = hash_hmac('sha256', $payload, lead_client_signing_key($settings));
+    $value = $payload . '.' . $sig;
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+    setcookie(LEAD_CLIENT_COOKIE, $value, [
+        'expires' => $exp,
+        'path' => '/',
+        'secure' => $isHttps,
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+    $_COOKIE[LEAD_CLIENT_COOKIE] = $value;
+}
+
+function lead_client_clear_cookie(): void
+{
+    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
+    setcookie(LEAD_CLIENT_COOKIE, '', [
+        'expires' => time() - 3600,
+        'path' => '/',
+        'secure' => $isHttps,
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
+    unset($_COOKIE[LEAD_CLIENT_COOKIE]);
+}
+
+function lead_client_session_site(?string $expectedSiteId = null): ?array
+{
+    $raw = (string)($_COOKIE[LEAD_CLIENT_COOKIE] ?? '');
+    if ($raw === '' || !str_contains($raw, '.')) {
+        return null;
+    }
+    [$payloadB64, $sig] = explode('.', $raw, 2);
+    if ($payloadB64 === '' || !preg_match('/^[a-f0-9]{64}$/', $sig)) {
+        return null;
+    }
+    $decoded = json_decode(lead_b64url_decode($payloadB64), true);
+    if (!is_array($decoded)) {
+        return null;
+    }
+    $siteId = clean_site_id($decoded['site'] ?? '');
+    $exp = (int)($decoded['exp'] ?? 0);
+    if ($siteId === '' || $exp < time()) {
+        return null;
+    }
+    if ($expectedSiteId !== null && $expectedSiteId !== '' && $siteId !== $expectedSiteId) {
+        return null;
+    }
+    $site = site_by_id($siteId);
+    if (!$site) {
+        return null;
+    }
+    $settings = lead_settings_raw($siteId);
+    if (!$settings['client_access_enabled'] || $settings['client_access_token'] === '') {
+        return null;
+    }
+    $expectedSig = hash_hmac('sha256', $payloadB64, lead_client_signing_key($settings));
+    if (!hash_equals($expectedSig, $sig)) {
+        return null;
+    }
+    return $site;
+}
+
+function lead_client_verify_password(string $siteId, string $password): bool
+{
+    $pdo = db();
+    $nowMin = intdiv(time(), 60);
+    $pdo->prepare('INSERT INTO lead_auth_budget(site_id,minute,hits) VALUES(?,?,1)
+        ON CONFLICT(site_id) DO UPDATE SET minute=excluded.minute,
+        hits=CASE WHEN minute=excluded.minute THEN hits+1 ELSE 1 END')->execute([$siteId, $nowMin]);
+    $hitsStmt = $pdo->prepare('SELECT hits FROM lead_auth_budget WHERE site_id=?');
+    $hitsStmt->execute([$siteId]);
+    if ((int)$hitsStmt->fetchColumn() > 10) {
+        throw new OverflowException();
+    }
+
+    $settings = lead_settings_raw($siteId);
+    if (!$settings['client_access_enabled'] || $settings['client_password_hash'] === '') {
+        return false;
+    }
+    return password_verify($password, $settings['client_password_hash']);
 }
 
 function lead_clean_id(mixed $value, int $max = 128): string
@@ -1793,9 +1933,15 @@ function lead_telegram_keyboard(array $lead, ?string $portalUrl = null): array
     return ['inline_keyboard' => $rows];
 }
 
-function lead_portal_url(array $settings, string $baseUrl = ''): ?string
+function lead_portal_url(array $settings, string $baseUrl = '', string $siteId = ''): ?string
 {
-    if (!$settings['client_access_enabled'] || $settings['client_access_token'] === '' || $baseUrl === '') {
+    if (!$settings['client_access_enabled'] || $baseUrl === '') {
+        return null;
+    }
+    if ($settings['client_password_hash'] !== '' && $siteId !== '') {
+        return rtrim($baseUrl, '/') . '/leads.php?site=' . rawurlencode($siteId);
+    }
+    if ($settings['client_access_token'] === '') {
         return null;
     }
     return rtrim($baseUrl, '/') . '/leads.php?token=' . rawurlencode($settings['client_access_token']);
@@ -1814,7 +1960,7 @@ function lead_notify_telegram(array $site, array $lead, string $baseUrl = ''): v
     }
 
     $text = lead_telegram_message_text($site, $lead);
-    $keyboard = lead_telegram_keyboard($lead, lead_portal_url($settings, $baseUrl));
+    $keyboard = lead_telegram_keyboard($lead, lead_portal_url($settings, $baseUrl, (string)$site['id']));
 
     $savedMsg = false;
     foreach ($chats as $chatId) {
