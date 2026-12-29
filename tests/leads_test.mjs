@@ -4,7 +4,8 @@ import vm from 'node:vm';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawn, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 
 const root = resolve(import.meta.dirname, '..');
 const workDir = mkdtempSync(join(tmpdir(), 'clickshot-leads-test-'));
@@ -13,8 +14,10 @@ const password = 'test-leads-password';
 const authHeader = 'Basic ' + Buffer.from(`admin:${password}`).toString('base64');
 
 const ymRequests = [];
+let respondUpload;
 const tgRequests = [];
 let tgMsgSeq = 100;
+let telegramUnavailable = false;
 
 const mockServer = http.createServer((req, res) => {
   const chunks = [];
@@ -23,8 +26,11 @@ const mockServer = http.createServer((req, res) => {
     const body = Buffer.concat(chunks).toString('utf8');
     if (req.url.startsWith('/management/v1/counter/')) {
       ymRequests.push({ url: req.url, auth: req.headers.authorization || '', body });
+      if (respondUpload && req.method === 'POST') return respondUpload(res);
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      if (req.method === 'GET') {
+      if (req.url.includes('/uploading/')) {
+        res.end(JSON.stringify({uploading:{id:Number(req.url.split('/').pop()),status:'PROCESSED',source_quantity:1,line_quantity:1}}));
+      } else if (req.method === 'GET') {
         res.end(JSON.stringify({
           counter: {
             id: 99887766,
@@ -33,13 +39,18 @@ const mockServer = http.createServer((req, res) => {
           },
         }));
       } else {
-        res.end(JSON.stringify({ uploading: { id: 'upload_' + ymRequests.length, status: 'UPLOADED' } }));
+        res.end(JSON.stringify({ uploading: { id: ymRequests.length, status: 'UPLOADED', source_quantity:1, line_quantity:1 } }));
       }
       return;
     }
     if (req.url.startsWith('/bot')) {
       const parsed = body ? JSON.parse(body) : {};
       tgRequests.push({ url: req.url, payload: parsed });
+      if (telegramUnavailable) {
+        res.writeHead(503);
+        res.end(JSON.stringify({ok:false,description:'Temporary delivery error'}));
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (req.url.endsWith('/getMe')) {
         res.end(JSON.stringify({ ok: true, result: { id: 1, username: 'clickshot_test_bot' } }));
@@ -141,6 +152,8 @@ try {
       id: 'lead_site',
       leads: {
         enabled: true,
+        collect_attribution: true,
+        collect_telemetry: true,
         ym_counter: '99887766',
         ym_oauth_token: 'secret_oauth_token_123',
         ym_qualified_goal: 'qualified_lead',
@@ -304,7 +317,7 @@ try {
   const clientPatch = await api(`/api/leads.php?token=${clientToken}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', Origin: phpBase },
-    body: JSON.stringify({ id: lead1Id, status: 'qualified', price: 25000, comment: 'Хороший клиент, созвонились' }),
+    body: JSON.stringify({ id: lead1Id, version:1, status: 'qualified', price: 25000, comment: 'Хороший клиент, созвонились' }),
   });
   assert.equal(clientPatch.status, 200);
   assert.equal(clientPatch.json.lead.status, 'qualified');
@@ -393,13 +406,13 @@ try {
     method: 'PUT',
     admin: true,
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ site: 'lead_site', id: lead2Id, status: 'qualified', comment: 'Из квиза' }),
+    body: JSON.stringify({ site: 'lead_site', id: lead2Id, version:1, status: 'qualified', comment: 'Из квиза' }),
   });
   const l3Patch = await api('/api/leads.php', {
     method: 'PUT',
     admin: true,
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ site: 'lead_site', id: lead3Id, status: 'qualified' }),
+    body: JSON.stringify({ site: 'lead_site', id: lead3Id, version:1, status: 'qualified' }),
   });
   assert.equal(l3Patch.json.lead.ym_sync_status, 'skipped');
 
@@ -422,7 +435,8 @@ try {
   });
   assert.equal(syncRes.status, 200);
   assert.equal(syncRes.json.ok, true);
-  assert.equal(syncRes.json.synced, 2);
+  assert.equal(syncRes.json.synced, 0);
+  assert.equal(syncRes.json.processing, 2);
   assert.equal(ymRequests.length, 3);
 
   const cidReq = ymRequests.find(r => r.url.includes('client_id_type=CLIENT_ID'));
@@ -434,13 +448,18 @@ try {
   assert.ok(cidReq.body.includes('1710000000123456789,qualified_lead,'));
   assert.ok(cidReq.body.includes(',25000.00,RUB'));
   assert.ok(!cidReq.body.includes('Иван'), 'PII leaked into Yandex Metrika CSV!');
-  assert.ok(!cidReq.body.includes('999'), 'Phone leaked into Yandex Metrika CSV!');
+  assert.ok(!/999\D*123\D*45\D*67/.test(cidReq.body), 'Phone leaked into Yandex Metrika CSV!');
 
   assert.ok(yclidReq.body.includes('Yclid,Target,DateTime,Price,Currency'));
   assert.ok(yclidReq.body.includes('1122334455667788990,qualified_lead,'));
   assert.ok(!yclidReq.body.includes('Анна'), 'PII leaked into Yandex Metrika YCLID CSV!');
 
   // Manual CSV export endpoint works too.
+  execFileSync('php',['-r', "require 'lib.php'; db()->exec('UPDATE lead_uploads SET next_check=0');"],{env,cwd:root});
+  const polled = await api('/api/leads.php',{method:'POST',admin:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({site:'lead_site',action:'sync_metrika'})});
+  assert.equal(polled.json.synced,2);
+  assert.equal(ymRequests.filter(r=>r.url.includes('/uploading/')).length,2);
+
   const csvExport = await api('/api/leads.php?site=lead_site&action=export_metrika&id_type=CLIENT_ID', { admin: true });
   assert.equal(csvExport.status, 200);
   assert.ok(csvExport.text.includes('ClientId,Target,DateTime,Price,Currency'));
@@ -525,7 +544,7 @@ try {
     method: 'PUT',
     admin: true,
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ site: 'lead_site', id: lead3Id, status: 'junk' }),
+    body: JSON.stringify({ site: 'lead_site', id: lead3Id, version:botLead.version, status: 'junk' }),
   });
 
   const junkPatternsRes = await api('/api/leads.php?site=lead_site&pattern_scope=junk', { admin: true });
@@ -545,6 +564,190 @@ try {
   // 9. CLI sync-metrika runs cleanly.
   const cliOut = execFileSync('php', [join(root, 'bin/leads.php'), 'sync-metrika', 'lead_site'], { env, encoding: 'utf8' });
   assert.ok(cliOut.includes('Done: synced=0 failed=0'));
+
+  const php = code => execFileSync('php',['-r',"require 'lib.php';"+code],{env,cwd:root,encoding:'utf8'}).trim();
+  const post = (file,data,method='POST',admin=true) => api('/api/'+file+'.php',{
+    admin,method,headers:{'Content-Type':'application/json',Origin:'https://client.example'},body:JSON.stringify(data)
+  });
+  const ingest = data => post('lead',{site:'audit',...data},'POST',false);
+  const patch = (id,data) => post('leads',{site:'audit',id,...data},'PUT');
+  const sync = opts => post('leads',{site:'audit',action:'sync_metrika',...opts});
+  const list = async (filter='') => (await api('/api/leads.php?site=audit'+filter,{admin:true})).json;
+  const cli = id => promisify(execFile)('php',[join(root,'bin/leads.php'),'sync-metrika',id],{env});
+  assert.equal((await post('sites',{id:'audit',name:'Audit',domains:['client.example'],leads:{enabled:true}})).status,201);
+  const plain = await ingest({fields:{123:'OK',email:'safe@example.test','Номер карты':'DUMMY','card-number':'DUMMY',account:'OK'},
+    page_url:'https://client.example/?private=1#test',client_id:'999999999',visitor:{screen_w:1200}});
+  assert.equal(plain.status,201);
+  const row = (await list()).leads[0];
+  assert.equal(row.client_id,'');
+  assert.equal(row.visitor_ip,'');
+  assert.equal(row.fingerprint_hash,'');
+  assert.equal(row.page_url,'https://client.example/');
+  assert.deepEqual(row.fields,{email:'safe@example.test',account:'OK'});
+  assert.equal((await patch(row.id,{version:row.version,comment:'keep',price:500})).status,200);
+  assert.equal((await patch(row.id,{version:row.version,comment:'',price:'',status:'junk'})).status,409);
+  assert.equal((await patch(row.id,{comment:'stale',price:''})).status,409);
+  assert.equal((await patch(row.id,{version:2,comment:'я'.repeat(2001)})).status,400);
+  assert.equal((await list()).leads[0].price,500);
+  assert.equal((await list()).leads[0].comment,'keep');
+  const a=await ingest({contact_name:'One'}), b=await ingest({contact_name:'Two'});
+  assert.notEqual(a.json.id,b.json.id);
+  assert.equal((await post('sites',{id:'audit',leads:{
+    collect_attribution:true,ym_counter:'12121',ym_oauth_token:'dummy',ym_junk_goal:'junk_goal'
+  }},'PUT')).status,200);
+  const late = await ingest({fields:{name:'Late',phone:'+79000000000'},page_url:'https://client.example/test'});
+  await patch(late.json.id,{version:1,status:'qualified'});
+  const dup=await ingest({fields:{phone:'+79000000000',name:'Late'},client_id:'5454545454',yclid:'9999999'});
+  assert.equal(dup.json.duplicate,true);
+  assert.equal((await list('&filter_field=page&filter_value=%2F')).leads.length,1);
+  assert.equal((await list('&filter_field=page&filter_value=%2Ftest')).leads[0].ym_sync_status,'pending');
+  const before = ymRequests.length;
+  await assert.rejects(cli('bad id'));
+  await assert.rejects(cli('missing_site'));
+  assert.equal((await sync({lead_ids:[]})).json.synced,0);
+  assert.equal(ymRequests.length,before);
+  let release;
+  const waiting = new Promise(resolve=>{respondUpload = res=>{
+    release=()=>res.end(JSON.stringify({uploading:{id:99,status:'PROCESSED',line_quantity:1,source_quantity:1}}));
+    resolve();
+  }});
+  const first = cli('audit');
+  await Promise.race([waiting,first.then(()=>{throw Error('Missing upload')})]);
+  try {
+    await cli('audit');
+    assert.equal(ymRequests.length,before+1);
+    assert.equal((await patch(late.json.id,{version:2,status:'junk'})).status,200);
+  } finally { release(); }
+  await first;
+  const current=(await list('&status=junk')).leads[0];
+  assert.equal(current.ym_sync_goal,'junk_goal');
+  assert.equal(current.ym_sync_status,'pending');
+  respondUpload=res=>res.end(JSON.stringify({uploading:{id:100,status:'UPLOADED',line_quantity:0,source_quantity:1}}));
+  assert.equal((await sync()).json.failed,1);
+  assert.equal((await list('&status=junk')).leads[0].ym_sync_status,'error');
+  php("$p=db();$p->beginTransaction();for($i=0;$i<2001;$i++)$p->prepare(\"INSERT INTO leads(site_id,created_at,status,ym_sync_status,client_id,yclid) VALUES('audit',?,'qualified','error',?,?)\")->execute([10000+$i,$i===0?'':'222222','100000'.$i]);$p->commit();");
+  assert.equal((await list('&offset=200')).leads.length,200);
+  const csv=(await api('/api/leads.php?site=audit&action=export_metrika&id_type=YCLID',{admin:true})).text;
+  assert.equal(csv.trim().split('\n').length,2);
+  assert.ok(csv.includes('1000000,'));
+  const next=await ingest({fields:{name:'Next'},client_id:'999888'});
+  await patch(next.json.id,{version:1,status:'qualified'});
+  respondUpload=res=>res.end(JSON.stringify({uploading:{id:101,status:'PROCESSED',line_quantity:1,source_quantity:1}}));
+  assert.equal((await sync()).json.synced,1);
+  assert.ok(ymRequests.at(-1).body.includes('999888,qualified_lead'));
+  await patch(next.json.id,{version:2,price:350});
+  const batches=ymRequests.length;
+  await sync();
+  assert.equal(ymRequests.length,batches,'Editing price must not resend a conversion');
+  await post('sites',{id:'lead_site',leads:{telegram_chat_id:'555666777,555666778'}},'PUT');
+  const extra=await post('lead',{site:'lead_site',fields:{name:'Test'}},'POST',false);
+  const message = {update_id:1111,message:{message_id:1234,chat:{id:555666778},reply_to_message:{message_id:tgMsgSeq},text:'second chat'}};
+  for(let n=0;n<2;n++){
+    const reply=await api('/api/telegram-webhook.php?site=lead_site',{method:'POST',
+      headers:{'Content-Type':'application/json','X-Telegram-Bot-Api-Secret-Token':webhookSecret}, body:JSON.stringify(message)});
+    assert.equal(reply.status,200);
+  }
+  assert.equal(php("echo lead_by_id('lead_site',"+extra.json.id+")['comment'];"),'second chat');
+  const corrected=await patch(next.json.id,{version:3,status:'new'});
+  assert.ok(corrected.json.ok);
+  await patch(next.json.id,{version:4,status:'qualified'});
+  await sync();
+  assert.equal(ymRequests.length,batches,'Resetting the status must not replay the previously processed goal');
+
+  const site='forms_test';
+  const createdRules=await post('sites',{id:site,name:'Forms',domains:['client.example'],leads:{
+    enabled:true,collect_attribution:true,ym_counter:'7070',ym_oauth_token:'test',ym_junk_goal:'junk',
+    client_access_enabled:true
+  }});
+  assert.equal(createdRules.status,201);
+  const getRules=()=>api('/api/leads.php?site='+site,{admin:true});
+  const {client_access_token,webhook_token}=(await getRules()).json.settings;
+  const policy=(kind,value,exclude=true,target=site)=>api('/api/leads.php?token='+client_access_token,{
+    method:'POST',headers:{'Content-Type':'application/json',Origin:phpBase},
+    body:JSON.stringify({site:target,action:'form_exclusion',kind,value,exclude})});
+  const intake=(name,props={})=>post('lead',{site,fields:{name},...props},'POST',false);
+  const meta={form_id:'entry',form_classes:'regular signup',form_name:'Выбор курса',page_url:'https://client.example/apply?key=test',client_id:'444444'};
+  const rec=await intake('original',meta);
+  const change=(id,version,status)=>post('leads',{site,id,version,status},'PUT');
+  await change(rec.json.id,1,'qualified');
+  const syncSite=()=>post('leads',{site,action:'sync_metrika'});
+  assert.equal((await policy('id','entry',true,'audit')).status,403);
+  assert.equal((await policy('class','one two')).status,400);
+  assert.equal((await policy('id','#entry')).status,200);
+  const hidden=(await getRules()).json;
+  assert.equal(hidden.leads.length+hidden.page.total+hidden.summary.total+hidden.patterns.total_analyzed,0);
+  assert.equal((await intake('new',meta)).json.captured,false);
+  const wh=await api('/api/lead-webhook.php?site='+site+'&token='+webhook_token,{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({formId:'entry',name:'test'})});
+  assert.equal(wh.json.captured,false);
+  const rest=await api('/api/leads.php?site='+site+'&action=export_metrika',{admin:true});
+  assert.equal(rest.text.trim().split('\n').length,1);
+  assert.equal((await syncSite()).json.uploads.length,0);
+  assert.ok((await ingest({form_id:'entry',fields:{name:'Elsewhere'}})).json.captured);
+  for(const [kind,value] of [['class','.signup'],['name','Выбор курса'],['path','/apply']]){
+    await policy(kind,value);
+    await policy('id','entry',false);
+    assert.equal((await intake('another',meta)).json.excluded,true);
+    assert.equal((await getRules()).json.summary.total,0);
+    await policy(kind,value,false);
+    assert.equal((await getRules()).json.summary.total,1);
+  }
+  await post('sites',{id:site,leads:{ym_counter:'7071'}},'PUT');
+  assert.equal((await syncSite()).json.skipped,1);
+  assert.equal((await change(rec.json.id,2,'junk')).json.lead.ym_sync_status,'skipped');
+  assert.equal((await syncSite()).json.uploads.length,0);
+  const firstLimit=await intake('firstLimit',{client_id:'777777'});
+  await change(firstLimit.json.id,1,'qualified');
+  respondUpload=res=>{res.writeHead(429);res.end('{}')};
+  const advance=()=>php("db()->exec(\"UPDATE leads SET ym_retry_at=1 WHERE site_id='forms_test' AND ym_retry_at>0\");");
+  for (let i=0;i<4;i++){await syncSite();advance()}
+  const freshLimit=await intake('freshLimit',{client_id:'888888'});
+  await change(freshLimit.json.id,1,'qualified');
+  assert.equal((await syncSite()).json.failed,2);
+  advance();
+  respondUpload=res=>res.end(JSON.stringify({uploading:{id:125,status:'PROCESSED',source_quantity:1,line_quantity:1}}));
+  assert.equal((await syncSite()).json.synced,1);
+  assert.ok(ymRequests.at(-1).body.includes('888888,qualified_lead'));
+  assert.ok(!ymRequests.at(-1).body.includes('777777,qualified_lead'));
+  console.log('PASS Client form rules, hidden history, cross-site isolation, pinned counter, per-lead retries');
+  const config={enabled:true,ym_counter:'7071',operator_name:'Test',operator_address:'Demo',operator_email:'forms@example.test',policy_url:'/privacy'};
+  const saved=await post('sites',{id:site,slide_cookie:config,leads:{
+    telegram_enabled:true,telegram_bot_token:'123456:DummyTelegramTokenForFormsOnly',telegram_chat_id:'1111,2222'
+  }},'PUT');
+  assert.equal(saved.status,200);
+  const doc=JSON.parse(php("echo json_encode(consent_document(site_by_id('forms_test')['slide_cookie']));"));
+  const choose=payload=>api('/api/consent.php?site=forms_test',{method:'POST',headers:{
+    Origin:'https://client.example','Content-Type':'application/json'
+  },body:JSON.stringify(payload)});
+  const grant=await choose({action:'granted',method:'keyboard',version:doc.version,hash:doc.hash});
+  assert.ok(grant.json.lead_key);
+  telegramUnavailable=true;
+  const ad=await intake('Ad lead',{lead_key:grant.json.lead_key,utm_source:'test_source',utm_campaign:'test_campaign'});
+  assert.ok(tgRequests.at(-1).payload.text.includes('test_campaign'));
+  assert.equal((await choose({action:'withdrawn',method:'link',receipt:grant.json.choice.receipt})).status,200);
+  const retryTelegram=async()=>{
+    php("db()->exec(\"UPDATE lead_messages SET retry_at=0 WHERE site_id='forms_test'\");");
+    telegramUnavailable=false;
+    const from=tgRequests.length;
+    await promisify(execFile)('php',[join(root,'bin/leads.php'),'retry-telegram',site],{env});
+    return tgRequests.slice(from);
+  };
+  const deliveries=await retryTelegram();
+  assert.equal(deliveries.length,2);
+  assert.ok(deliveries.every(r=>r.url.endsWith('/sendMessage') && !r.payload.text.includes('UTM')));
+  telegramUnavailable=true;
+  assert.equal((await post('leads',{site,id:ad.json.id,version:1,comment:'Newest'},'PUT')).status,200);
+  const changes=await retryTelegram();
+  assert.equal(changes.length,2);
+  assert.ok(changes.every(r=>r.url.endsWith('/editMessageText') && r.payload.message_id && r.payload.text.includes('Newest') && !r.payload.text.includes('UTM')));
+  assert.deepEqual(await retryTelegram(),[]);
+  console.log('PASS Telegram refreshes each failed edit and omits attribution after withdrawal');
+  const dbCommand = (command,overrides={})=>execFileSync('php',[join(root,'bin/database.php'),command],{env:{...env,...overrides},stdio:'pipe'});
+  assert.throws(()=>dbCommand('prune-leads',{METRIKA_LEAD_RETENTION_DAYS:''}));
+  dbCommand('prune-leads',{METRIKA_LEAD_RETENTION_DAYS:'30'});
+  assert.equal((await list()).page.total,6);
+  dbCommand('check');
+  console.log('PASS Site scope, queue race, 2001-row export, stale edits, secondary chat and duplicate webhook');
 
   // 10. Verify browser tracker public/leads.js attribution (yclid/utm/_ym_uid), form capture & password filtering.
   const leadsJsSrc = readFileSync(join(root, 'public/leads.js'), 'utf8');
@@ -571,6 +774,13 @@ try {
     URL,
     Intl,
     Blob: class FakeBlob { constructor(parts) { this.text = parts.join(''); } },
+    FormDataEvent:class {},
+    fetch: async (url, opts) => {
+      assert.equal(opts.credentials, 'omit');
+      assert.equal(opts.referrerPolicy, 'no-referrer');
+      sentBeacons.push({url,payload:JSON.parse(opts.body)});
+      return {ok:true,json:async()=>({captured:true})};
+    },
     CSS: { escape: s => s },
     setTimeout: () => 0,
     innerWidth: 1440,
@@ -601,7 +811,7 @@ try {
     document: documentMock,
   };
   sandbox.window = sandbox;
-  sandbox.__clickShotLeadsConfig = { site: 'lead_site', ym_counter: '99887766', capture_selectors: '', ignore_selectors: '' };
+  sandbox.__clickShotLeadsConfig = { collect_attribution:true, collect_telemetry:true, allowed_fields:['ваше имя','телефон','комментарий','имя'], site: 'lead_site', ym_counter: '99887766', capture_selectors: '', ignore_selectors: '' };
   vm.runInNewContext(leadsJsSrc, sandbox);
 
   // Navigate to another page without yclid in URL: persisted yclid & UTM must still attach!
@@ -639,8 +849,9 @@ try {
   };
 
   for (const fn of listeners.get('submit:cap') || []) fn({ target: leadForm, defaultPrevented: false });
-  for (const fn of listeners.get('submit:bub') || []) fn({ target: leadForm, defaultPrevented: false });
+  for (const fn of listeners.get('formdata:cap') || []) fn({ target: leadForm });
 
+  await new Promise(resolve=>setImmediate(resolve));
   assert.equal(sentBeacons.length, 1);
   assert.equal(sentBeacons[0].url, 'https://metrika.clickshot.ru/api/lead.php');
   assert.equal(sentBeacons[0].payload.client_id, '1719999999888777666');
@@ -665,7 +876,7 @@ try {
     querySelector: sel => sel.includes('password') ? {} : null,
   };
   for (const fn of listeners.get('submit:cap') || []) fn({ target: loginForm, defaultPrevented: false });
-  for (const fn of listeners.get('submit:bub') || []) fn({ target: loginForm, defaultPrevented: false });
+  for (const fn of listeners.get('formdata:cap') || []) fn({target:loginForm});
   assert.equal(sentBeacons.length, 1, 'Password form must not be captured');
 
   // Manual API works with persisted attribution.

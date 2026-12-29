@@ -111,9 +111,9 @@ try {
   };
   vm.runInNewContext(readFileSync(join(root,'public/counter.js'),'utf8'),context);
   await context.window.ClickShotMetrika.goal('test_goal');
-  const goal = JSON.parse(await beacons[1].text());
+  const goal = JSON.parse(await beacons[0].text());
   check('Goal carries only the referrer origin without path or query',goal.referrer==='https://search.example/',goal);
-  check('sendBeacon false triggers fetch fallback',fetches>0,{beacons:beacons.length,fetches,visitMarked:storage.has('clickshot-metrika:audit_site:started')});
+  check('sendBeacon false triggers fetch fallback',fetches===2 && beacons.length===1,{beacons:beacons.length,fetches,visitMarked:storage.has('clickshot-metrika:audit_site:started')});
   const beforeYandexGoal = beacons.length;
   await context.window.ym(12345, 'reachGoal', 'metrika_goal');
   check('Yandex goals are not copied to ClickShot',beacons.length === beforeYandexGoal,{before:beforeYandexGoal,after:beacons.length});

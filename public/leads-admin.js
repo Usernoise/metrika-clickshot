@@ -9,7 +9,15 @@
   var searchQuery = '';
   var searchTimer = null;
   var latestLeads = [];
-  var requestSeq = 0;
+  var requestSeq = 0, siteEpoch = 0, readySite = '', table;
+  var saving = false;
+  const settingsWrites = new Map();
+
+  function lockSettings(locked) {
+    q('#ld-settings-details').inert = locked;
+    q('#ld-quick-enable').disabled = locked;
+    q('#ld-save-settings').disabled = locked;
+  }
 
   var RISK_LABELS = {
     webdriver: 'WebDriver / Автоматизация',
@@ -325,6 +333,7 @@
 
   function syncBadgeHtml(lead) {
     var st = lead.ym_sync_status || 'none';
+    if (st === 'processing') return '<span class="ld-badge is-pending">Метрика обрабатывает</span>';
     if (st === 'synced') {
       return '<span class="ld-badge is-synced" title="Upload ID: ' + esc(lead.ym_upload_id || '—') + '">Метрика: передано</span>';
     }
@@ -335,7 +344,7 @@
       return '<span class="ld-badge is-error" title="' + esc(lead.ym_sync_error || '') + '">Ошибка Метрики</span>';
     }
     if (st === 'skipped') {
-      return '<span class="ld-badge is-skipped" title="' + esc(lead.ym_sync_error || '') + '">Нет ClientID/yclid</span>';
+      return '<span class="ld-badge is-skipped" title="' + esc(lead.ym_sync_error || '') + '">Передача пропущена</span>';
     }
     return '<span class="ld-badge is-none">Метрика: —</span>';
   }
@@ -463,16 +472,16 @@
         '</div>';
     }
 
-    var pageLink = lead.page_url
+    var pageLink = /^https?:\/\//i.test(lead.page_url)
       ? '<a class="ld-meta-url" href="' + esc(lead.page_url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(lead.page_url) + '">' + esc(shortPageLabel(lead.page_url)) + '</a>'
       : '';
 
     var priceVal = lead.price !== null && lead.price !== undefined ? String(lead.price) : '';
 
-    return '<tr class="' + rowClass + '" data-lead-id="' + lead.id + '">' +
+    return '<tr class="' + rowClass + '" data-version="' + lead.version + '" data-lead-id="' + lead.id + '">' +
       '<td>' +
         '<div class="ld-meta-top"><span class="ld-meta-date">' + esc(fmtDate(lead.created_at)) + '</span><span class="ld-meta-id">#' + lead.id + '</span></div>' +
-        (lead.form_name ? '<div class="ld-meta-form">' + esc(lead.form_name) + '</div>' : '') +
+        leadFormControl(lead, esc) +
         pageLink +
         (utmParts.length ? '<div class="ld-meta-utm" title="' + esc(utmParts.join(' / ')) + '">' + esc(utmParts.join(' / ')) + '</div>' : '') +
       '</td>' +
@@ -483,7 +492,7 @@
           '<button type="button" class="ld-qbtn is-good' + (lead.status === 'qualified' ? ' is-active' : '') + '" data-lead-status="qualified">✓ Качественная</button>' +
           '<button type="button" class="ld-qbtn is-bad' + (lead.status === 'junk' ? ' is-active' : '') + '" data-lead-status="junk">✕ Некачественная</button>' +
         '</div>' +
-        '<textarea class="ld-comment-input" data-lead-comment rows="2" placeholder="Комментарий…">' + esc(lead.comment || '') + '</textarea>' +
+        '<textarea class="ld-comment-input" aria-label="Комментарий до 2000 символов" data-lead-comment rows="2" placeholder="Комментарий до 2000 символов">' + esc(lead.comment || '') + '</textarea>' +
         '<div class="ld-action-bar">' +
           '<input type="number" step="0.01" min="0" class="ld-price-input" data-lead-price placeholder="Сумма, ₽" value="' + esc(priceVal) + '">' +
           '<button type="button" class="ld-btn-sm" data-lead-save>Сохранить</button>' +
@@ -559,6 +568,12 @@
     var s = settings || {};
     var enabled = !!s.enabled;
     q('#ld-enabled').checked = enabled;
+    q('#ld-attribution').checked = !!s.collect_attribution;
+    for (const id of ['#ld-export-cid', '#ld-export-yclid','#ld-sync-now']) {
+      q(id).disabled = !enabled || !s.collect_attribution;
+    }
+    q('#ld-telemetry').checked = !!s.collect_telemetry;
+    q('#ld-allowed-fields').value = s.allowed_fields || '';
     q('#ld-banner-off').hidden = enabled;
 
     var details = q('#ld-settings-details');
@@ -619,7 +634,7 @@
     q('#ld-ignore-selectors').value = s.ignore_selectors || '';
   }
 
-  async function loadLeads() {
+  async function loadLeads(reusePatterns) {
     var siteId = currentSiteId();
     if (!siteId) {
       renderSummary(null);
@@ -629,6 +644,11 @@
       return;
     }
     var seq = ++requestSeq;
+    // Returning to A while its PUT is still travelling must not load A's old values.
+    if (settingsWrites.has(siteId)) {
+      await settingsWrites.get(siteId);
+      if (seq !== requestSeq || currentSiteId() !== siteId) return;
+    }
     var url = '/api/leads.php?site=' + encodeURIComponent(siteId) + '&pattern_scope=' + encodeURIComponent(currentPatternScope) + '&t=' + Date.now();
     if (currentFilter) url += '&status=' + encodeURIComponent(currentFilter);
     if (searchQuery) url += '&q=' + encodeURIComponent(searchQuery);
@@ -636,14 +656,21 @@
       url += '&filter_field=' + encodeURIComponent(patternFilterField) + '&filter_value=' + encodeURIComponent(patternFilterValue);
     }
 
+    url += table.params(JSON.stringify([siteId,currentFilter,searchQuery,patternFilterField,patternFilterValue]), reusePatterns === true && readySite === siteId);
     try {
       var r = await fetch(url, { cache: 'no-store' });
       var d = await r.json();
-      if (seq !== requestSeq) return;
+      if (seq !== requestSeq || currentSiteId() !== siteId) return;
       if (!r.ok || !d.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      if (d.site?.id !== siteId) throw new Error('Сайт заявок изменился');
       renderSummary(d.summary);
-      renderPatterns(d.patterns || null);
+      if (d.patterns) renderPatterns(d.patterns);
       renderLeadsTable(d.leads);
+      table.render(d);
+      if (d.telegram_errors) setStatus(q('#ld-tg-status'), 'Ошибок доставки Telegram: ' + d.telegram_errors, 'error');
+      if (readySite === siteId) return;
+      readySite = siteId;
+      lockSettings(false);
       if (d.yandex_oauth_client_id) serverYandexClientId = d.yandex_oauth_client_id;
       var oauthCidInput = q('#ld-ym-oauth-client-id');
       if (oauthCidInput && !oauthCidInput.value) {
@@ -651,7 +678,7 @@
       }
       renderLeadSettings(d.settings, d.effective_ym_counter || '');
     } catch (e) {
-      if (seq !== requestSeq) return;
+      if (seq !== requestSeq || currentSiteId() !== siteId) return;
       setStatus(q('#ld-sync-bar'), e.message || 'Не удалось загрузить заявки', 'error');
     }
   }
@@ -659,7 +686,9 @@
   async function updateLeadRow(tr, patch) {
     var siteId = currentSiteId();
     var leadId = Number(tr.dataset.leadId || 0);
-    if (!siteId || !leadId) return;
+    if (!siteId || !leadId || siteId !== readySite || tr.inert) return;
+    tr.inert = true;
+    var epoch = siteEpoch;
     var note = q('[data-lead-note]', tr);
     setStatus(note, 'Сохраняем…', '');
 
@@ -667,10 +696,12 @@
       var r = await fetch('/api/leads.php', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(Object.assign({ site: siteId, id: leadId }, patch))
+        body: JSON.stringify(Object.assign({ site: siteId, id: leadId }, table.changes(tr), patch))
       });
       var d = await r.json();
+      if (epoch !== siteEpoch || siteId !== readySite) return;
       if (!r.ok || !d.ok) throw new Error(d.error || 'Не удалось обновить заявку');
+      table.saved(leadId);
       renderSummary(d.summary);
       var idx = latestLeads.findIndex(function (item) { return item.id === leadId; });
       if (idx !== -1) latestLeads[idx] = d.lead;
@@ -683,16 +714,23 @@
       }
     } catch (e) {
       setStatus(note, e.message || 'Ошибка сохранения', 'error');
-    }
+    } finally { tr.inert = false; }
   }
 
   async function saveLeadSettings(extraFlags) {
     var siteId = currentSiteId();
-    if (!siteId) return;
-    var btn = q('#ld-save-settings');
+    if (!siteId || siteId !== readySite || saving) return;
+    var epoch = siteEpoch;
+    saving = true;
+    let finished;
+    settingsWrites.set(siteId, new Promise(resolve => { finished = resolve; }));
+    lockSettings(true);
     var status = q('#ld-settings-status');
     var payload = Object.assign({
       enabled: q('#ld-enabled').checked,
+      collect_attribution: q('#ld-attribution').checked,
+      collect_telemetry: q('#ld-telemetry').checked,
+      allowed_fields: q('#ld-allowed-fields').value.trim(),
       ym_counter: q('#ld-ym-counter').value.trim(),
       ym_oauth_token: q('#ld-ym-token').value.trim(),
       clear_ym_oauth_token: q('#ld-ym-token-clear').checked,
@@ -710,7 +748,6 @@
       ignore_selectors: q('#ld-ignore-selectors').value.trim()
     }, extraFlags || {});
 
-    if (btn) btn.disabled = true;
     setStatus(status, 'Сохраняем настройки…', '');
     try {
       var r = await fetch('/api/sites.php', {
@@ -719,9 +756,11 @@
         body: JSON.stringify({ id: siteId, leads: payload })
       });
       var d = await r.json();
+      if (epoch !== siteEpoch || currentSiteId() !== siteId) return;
       if (!r.ok || !d.ok) throw new Error(d.error || 'Не удалось сохранить настройки');
       if (window.clickshotSitesById && window.clickshotSitesById[siteId]) {
         window.clickshotSitesById[siteId].leads = d.leads;
+        window.clickshotSitesById[siteId].slide_cookie = d.slide_cookie;
       }
       var site = currentSiteObj();
       var eff = (d.leads && d.leads.ym_counter) || (site && site.slide_cookie && site.slide_cookie.ym_counter) || '';
@@ -730,15 +769,19 @@
       renderLeadSettings(d.leads, eff);
       setStatus(status, 'Настройки сохранены.' + (payload.client_password ? ' Пароль клиента обновлён — можно скопировать доступ.' : ' Изменения сразу применяются к счётчику.'), 'ok');
     } catch (e) {
-      setStatus(status, e.message || 'Ошибка сохранения', 'error');
+      if (epoch === siteEpoch) setStatus(status, e.message || 'Ошибка сохранения', 'error');
     } finally {
-      if (btn) btn.disabled = false;
+      settingsWrites.delete(siteId);
+      finished();
+      if (epoch === siteEpoch) { saving = false; lockSettings(false); }
     }
   }
 
   function bindEvents() {
     var panel = q('#leads-panel');
     if (!panel) return;
+    table = leadTable(q('#ld-tbody'), loadLeads);
+    lockSettings(true);
 
     var details = q('#ld-settings-details');
     if (details) {
@@ -780,7 +823,7 @@
         clearTimeout(searchTimer);
         searchTimer = setTimeout(function () {
           searchQuery = search.value.trim();
-          loadLeads();
+          loadLeads(true);
         }, 240);
       });
     }
@@ -816,7 +859,11 @@
         if (!url) return;
         var site = currentSiteObj();
         var title = site && site.name ? site.name : currentSiteId();
-        var pwd = q('#ld-client-password').value.trim() || lastSavedClientPassword;
+        if (readySite !== currentSiteId() || saving || q('#ld-client-password').value) {
+          setStatus(q('#ld-settings-status'), 'Сначала сохраните пароль.', 'error');
+          return;
+        }
+        var pwd = lastSavedClientPassword;
         var text = 'Кабинет заявок сайта ' + title + '\nСсылка: ' + url + (pwd ? ('\nПароль: ' + pwd) : '');
         copyText(text, copyInvite);
       });
@@ -866,7 +913,8 @@
     if (syncBtn) {
       syncBtn.addEventListener('click', async function () {
         var siteId = currentSiteId();
-        if (!siteId) return;
+        if (!siteId || siteId !== readySite) return;
+        var epoch = siteEpoch;
         var bar = q('#ld-sync-bar');
         syncBtn.disabled = true;
         setStatus(bar, 'Отправляем размеченные заявки в Яндекс.Метрику…', '');
@@ -877,20 +925,23 @@
             body: JSON.stringify({ site: siteId, action: 'sync_metrika' })
           });
           var d = await r.json();
+          if (epoch !== siteEpoch) return;
           if (!r.ok || (!d.ok && !d.synced && d.error)) {
             throw new Error(d.error || (d.errors && d.errors.join('; ')) || 'Ошибка синхронизации');
           }
-          if (d.synced === 0 && d.failed === 0 && d.skipped === 0) {
+          if (d.synced === 0 && !d.processing && d.failed === 0 && d.skipped === 0) {
             setStatus(bar, 'Нет новых размеченных заявок в очереди на отправку.', '');
           } else {
-            var msg = 'Отправлено в Метрику: ' + d.synced + (d.skipped ? ', пропущено без ID: ' + d.skipped : '') + (d.failed ? ', ошибок: ' + d.failed + ' (' + (d.errors || []).join('; ') + ')' : '');
+            var msg = 'Обработано Метрикой: ' + d.synced + ', в обработке: ' + d.processing + (d.skipped ? ', пропущено: ' + d.skipped : '') + (d.failed ? ', ошибок: ' + d.failed + ' (' + (d.errors || []).join('; ') + ')' : '');
             setStatus(bar, msg, d.failed ? 'error' : 'ok');
           }
           await loadLeads();
         } catch (e) {
+          if (epoch !== siteEpoch) return;
           setStatus(bar, e.message || 'Не удалось отправить в Метрику', 'error');
         } finally {
-          syncBtn.disabled = false;
+          if (epoch !== siteEpoch) return;
+          syncBtn.disabled = !currentSiteObj()?.leads?.collect_attribution || !currentSiteObj()?.leads?.enabled;
         }
       });
     }
@@ -914,7 +965,8 @@
     if (ymCheckBtn) {
       ymCheckBtn.addEventListener('click', async function () {
         var siteId = currentSiteId();
-        if (!siteId) return;
+        if (!siteId || siteId !== readySite) return;
+        var epoch = siteEpoch;
         var st = q('#ld-ym-check-status');
         if (st) st.hidden = false;
         ymCheckBtn.disabled = true;
@@ -926,14 +978,17 @@
             body: JSON.stringify({ site: siteId, action: 'metrika_check' })
           });
           var d = await r.json();
+          if (epoch !== siteEpoch) return;
           if (!r.ok || !d.ok) throw new Error(d.error || 'Не удалось проверить токен');
           var goalInfo = d.goal_found
             ? 'цель «' + d.goal_name + '» найдена ✓'
             : 'цель «' + d.goal_name + '» пока не найдена — создайте JS-цель с этим ID в Метрике';
-          setStatus(st, 'Токен работает ✓ Счётчик #' + d.counter_id + (d.counter_name ? ' («' + d.counter_name + '»)' : '') + ' · ' + goalInfo, 'ok');
+          setStatus(st, 'Чтение доступно ✓ Право загрузки не проверено. Счётчик #' + d.counter_id + (d.counter_name ? ' («' + d.counter_name + '»)' : '') + ' · ' + goalInfo, 'ok');
         } catch (e) {
+          if (epoch !== siteEpoch) return;
           setStatus(st, e.message || 'Ошибка проверки токена', 'error');
         } finally {
+          if (epoch !== siteEpoch) return;
           ymCheckBtn.disabled = false;
         }
       });
@@ -943,7 +998,8 @@
     if (tgSetupBtn) {
       tgSetupBtn.addEventListener('click', async function () {
         var siteId = currentSiteId();
-        if (!siteId) return;
+        if (!siteId || siteId !== readySite) return;
+        var epoch = siteEpoch;
         var st = q('#ld-tg-status');
         tgSetupBtn.disabled = true;
         setStatus(st, 'Подключаем webhook Telegram…', '');
@@ -954,11 +1010,14 @@
             body: JSON.stringify({ site: siteId, action: 'telegram_setup_webhook' })
           });
           var d = await r.json();
+          if (epoch !== siteEpoch) return;
           if (!r.ok || !d.ok) throw new Error(d.error || 'Не удалось настроить webhook');
           setStatus(st, 'Webhook подключён' + (d.bot_username ? ' (@' + d.bot_username + ')' : '') + '. Кнопки в чате активны.', 'ok');
         } catch (e) {
+          if (epoch !== siteEpoch) return;
           setStatus(st, e.message || 'Ошибка настройки Telegram', 'error');
         } finally {
+          if (epoch !== siteEpoch) return;
           tgSetupBtn.disabled = false;
         }
       });
@@ -968,7 +1027,8 @@
     if (tgTestBtn) {
       tgTestBtn.addEventListener('click', async function () {
         var siteId = currentSiteId();
-        if (!siteId) return;
+        if (!siteId || siteId !== readySite) return;
+        var epoch = siteEpoch;
         var st = q('#ld-tg-status');
         tgTestBtn.disabled = true;
         setStatus(st, 'Отправляем тестовое сообщение…', '');
@@ -979,11 +1039,14 @@
             body: JSON.stringify({ site: siteId, action: 'telegram_test' })
           });
           var d = await r.json();
+          if (epoch !== siteEpoch) return;
           if (!r.ok || !d.ok) throw new Error(d.error || 'Не удалось отправить тест');
           setStatus(st, 'Тестовое сообщение отправлено в Telegram ✓', 'ok');
         } catch (e) {
+          if (epoch !== siteEpoch) return;
           setStatus(st, e.message || 'Ошибка отправки в Telegram', 'error');
         } finally {
+          if (epoch !== siteEpoch) return;
           tgTestBtn.disabled = false;
         }
       });
@@ -1012,23 +1075,12 @@
         if (statusBtn) {
           var targetStatus = statusBtn.dataset.leadStatus;
           var nextStatus = statusBtn.classList.contains('is-active') ? 'new' : targetStatus;
-          var priceInput = q('[data-lead-price]', tr);
-          var commentInput = q('[data-lead-comment]', tr);
-          await updateLeadRow(tr, {
-            status: nextStatus,
-            price: priceInput ? priceInput.value : '',
-            comment: commentInput ? commentInput.value : ''
-          });
+          await updateLeadRow(tr, {status: nextStatus});
           return;
         }
 
         if (e.target.closest('[data-lead-save]')) {
-          var pIn = q('[data-lead-price]', tr);
-          var cIn = q('[data-lead-comment]', tr);
-          await updateLeadRow(tr, {
-            price: pIn ? pIn.value : '',
-            comment: cIn ? cIn.value : ''
-          });
+          await updateLeadRow(tr, {});
           return;
         }
 
@@ -1050,7 +1102,22 @@
     });
 
     document.addEventListener('clickshot:site', function () {
+      ++siteEpoch;
+      ++requestSeq;
+      readySite = '';
       lastSavedClientPassword = '';
+      saving = false;
+      lockSettings(true);
+      clearTimeout(searchTimer);
+      searchQuery = '';
+      if (search) search.value = '';
+      table.reset();
+      renderSummary(null);
+      renderPatterns(null);
+      renderLeadsTable([]);
+      renderLeadSettings(null, '');
+      for (const id of ['#ld-settings-status','#ld-sync-bar','#ld-ym-check-status','#ld-tg-status']) setStatus(q(id), '', '');
+      for (const id of ['#ld-tg-test','#ld-tg-setup','#ld-ym-check-token']) q(id).disabled = false;
       patternFilterField = '';
       patternFilterValue = '';
       renderActivePatternChip();

@@ -15,3 +15,7 @@ jobs:
         with:
           node-version: '22'
       - run: bash tests/check.sh
+      - run: npm install --no-save --no-package-lock playwright@1.62.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/consent_browser_test.mjs
+      - run: node tests/slide_cookie_form_test.mjs

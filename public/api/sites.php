@@ -177,6 +177,7 @@ if ($method === 'PUT') {
         save_consent_details($id, $slideCookie);
         if (array_key_exists('leads', $input)) {
             save_lead_settings($id, $leadSettings);
+            $slideCookie = site_by_id($id)['slide_cookie'];
         }
         $pdo->commit();
         respond_json(200, [

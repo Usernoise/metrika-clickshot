@@ -144,7 +144,7 @@ $apiAuthQuery = $authByToken
 <meta name="robots" content="noindex,nofollow">
 <title>Заявки — <?= e($siteName) ?></title>
 <link rel="stylesheet" href="/admin-theme-neu.css">
-<link rel="stylesheet" href="/leads-admin.css?v=20261223d">
+<link rel="stylesheet" href="/leads-admin.css?v=8">
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Geologica:wght@500;600;700&family=JetBrains+Mono:wght@400;500&family=Onest:wght@400;500;600&display=swap');
 :root{--font:'Onest',sans-serif;--mono:'JetBrains Mono',monospace;--display:'Geologica',sans-serif}
@@ -221,7 +221,7 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
         <span class="ld-active-chip" id="cp-active-pattern" hidden></span>
       </div>
       <div class="ld-toolbar-right">
-        <input type="search" id="cp-search" class="ld-search" placeholder="Поиск: имя, телефон, IP, комментарий…">
+        <input type="search" id="cp-search" class="ld-search" placeholder="Поиск по заявке или ID формы">
         <button type="button" class="ld-tbtn ld-tbtn-icon" id="cp-reload" title="Обновить список" aria-label="Обновить">↻</button>
       </div>
     </div>
@@ -246,6 +246,7 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
   </section>
 </main>
 
+<script src="/leads-table.js?v=8"></script>
 <script>
 (function () {
   'use strict';
@@ -328,7 +329,7 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
     q('#cp-synced').textContent = fmtNum(s.synced);
     var rated = Number(s.qualified || 0) + Number(s.junk || 0);
     q('#cp-qualified-sub').textContent = rated > 0 ? Math.round((Number(s.qualified || 0) / rated) * 100) + '% от оценённых' : 'пока не оценивались';
-    q('#cp-synced-sub').textContent = s.pending_sync > 0 ? 'в очереди: ' + fmtNum(s.pending_sync) : 'синхронизировано';
+    q('#cp-synced-sub').textContent = 'в очереди: ' + fmtNum(s.pending_sync) + (s.error ? ', ошибок: ' + fmtNum(s.error) : '');
   }
 
   function renderPatterns(p) {
@@ -387,10 +388,11 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
 
   function syncBadge(lead) {
     var st = lead.ym_sync_status || 'none';
+    if (st === 'processing') return '<span class="ld-badge is-pending">Метрика обрабатывает</span>';
     if (st === 'synced') return '<span class="ld-badge is-synced">Метрика: передано</span>';
     if (st === 'pending') return '<span class="ld-badge is-pending">Метрика: в очереди</span>';
     if (st === 'error') return '<span class="ld-badge is-error">Ошибка отправки</span>';
-    if (st === 'skipped') return '<span class="ld-badge is-skipped">Нет ClientID/yclid</span>';
+    if (st === 'skipped') return '<span class="ld-badge is-skipped">Передача пропущена</span>';
     return '<span class="ld-badge is-none">Метрика: —</span>';
   }
 
@@ -456,15 +458,15 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
             : '') +
         '</div>'
       : '';
-    var pageLink = lead.page_url
+    var pageLink = /^https?:\/\//i.test(lead.page_url)
       ? '<a class="ld-meta-url" href="' + esc(lead.page_url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(lead.page_url) + '">' + esc(shortPage(lead.page_url)) + '</a>'
       : '';
     var priceVal = lead.price !== null && lead.price !== undefined ? String(lead.price) : '';
 
-    return '<tr class="' + rowClass + '" data-lead-id="' + lead.id + '">' +
+    return '<tr class="' + rowClass + '" data-version="' + lead.version + '" data-lead-id="' + lead.id + '">' +
       '<td>' +
         '<div class="ld-meta-top"><span class="ld-meta-date">' + esc(fmtDate(lead.created_at)) + '</span><span class="ld-meta-id">#' + lead.id + '</span></div>' +
-        (lead.form_name ? '<div class="ld-meta-form">' + esc(lead.form_name) + '</div>' : '') +
+        leadFormControl(lead, esc) +
         pageLink +
         (utm.length ? '<div class="ld-meta-utm" title="' + esc(utm.join(' / ')) + '">' + esc(utm.join(' / ')) + '</div>' : '') +
       '</td>' +
@@ -475,7 +477,7 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
           '<button type="button" class="ld-qbtn is-good' + (lead.status === 'qualified' ? ' is-active' : '') + '" data-status="qualified">✓ Качественная</button>' +
           '<button type="button" class="ld-qbtn is-bad' + (lead.status === 'junk' ? ' is-active' : '') + '" data-status="junk">✕ Некачественная</button>' +
         '</div>' +
-        '<textarea class="ld-comment-input" data-comment rows="2" placeholder="Ваш комментарий…">' + esc(lead.comment || '') + '</textarea>' +
+        '<textarea class="ld-comment-input" aria-label="Комментарий до 2000 символов" data-comment rows="2" placeholder="Комментарий до 2000 символов">' + esc(lead.comment || '') + '</textarea>' +
         '<div class="ld-action-bar">' +
           '<input type="number" step="0.01" min="0" class="ld-price-input" data-price placeholder="Сумма, ₽" value="' + esc(priceVal) + '">' +
           '<button type="button" class="ld-btn-sm" data-save>Сохранить</button>' +
@@ -485,48 +487,66 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
     '</tr>';
   }
 
-  async function loadLeads() {
+  var requestSeq = 0;
+  var table = leadTable(q('#cp-tbody'), loadLeads, '/api/leads.php?' + AUTH_QUERY);
+
+  async function loadLeads(reusePatterns) {
+    var seq = ++requestSeq;
     var url = '/api/leads.php?' + AUTH_QUERY + '&pattern_scope=' + encodeURIComponent(currentScope) + '&t=' + Date.now();
     if (currentFilter) url += '&status=' + encodeURIComponent(currentFilter);
     if (searchQuery) url += '&q=' + encodeURIComponent(searchQuery);
     if (patternField && patternValue) url += '&filter_field=' + encodeURIComponent(patternField) + '&filter_value=' + encodeURIComponent(patternValue);
-    var r = await fetch(url, { cache: 'no-store' });
-    if (r.status === 401) { window.location.reload(); return; }
-    var d = await r.json();
-    if (!r.ok || !d.ok) {
-      q('#cp-status').textContent = d.error || 'Не удалось загрузить заявки';
-      return;
+    url += table.params(JSON.stringify([currentFilter,searchQuery,patternField,patternValue]), reusePatterns === true);
+    try {
+      var r = await fetch(url, { cache: 'no-store' });
+      if (r.status === 401) { window.location.reload(); return; }
+      var d = await r.json();
+      if (seq !== requestSeq) return;
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Не удалось загрузить заявки');
+      q('#cp-status').hidden = true;
+      renderSummary(d.summary);
+      if (d.patterns) renderPatterns(d.patterns);
+      var leads = d.leads || [];
+      q('#cp-empty').hidden = leads.length > 0;
+      q('#cp-tbody').innerHTML = leads.map(rowHtml).join('');
+      table.render(d);
+    } catch (e) {
+      if (seq !== requestSeq) return;
+      q('#cp-status').textContent = e.message;
+      q('#cp-status').hidden = false;
     }
-    renderSummary(d.summary);
-    renderPatterns(d.patterns || null);
-    var leads = d.leads || [];
-    q('#cp-empty').hidden = leads.length > 0;
-    q('#cp-tbody').innerHTML = leads.map(rowHtml).join('');
   }
 
   async function patchLead(tr, patch) {
-    var id = Number(tr.dataset.leadId || 0);
-    var note = q('[data-note]', tr);
-    if (note) { note.textContent = 'Сохраняем…'; note.className = 'ld-save-note'; }
-    var r = await fetch('/api/leads.php?' + AUTH_QUERY, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({ id: id }, patch))
-    });
-    if (r.status === 401) { window.location.reload(); return; }
-    var d = await r.json();
-    if (!r.ok || !d.ok) {
-      if (note) { note.textContent = d.error || 'Ошибка'; note.className = 'ld-save-note is-error'; }
-      return;
-    }
-    renderSummary(d.summary);
-    tr.outerHTML = rowHtml(d.lead);
-    var fresh = q('tr[data-lead-id="' + id + '"]');
-    if (fresh) {
-      var n = q('[data-note]', fresh);
-      if (n) { n.textContent = 'Сохранено ✓'; n.className = 'ld-save-note is-ok'; }
-    }
-    if (Object.prototype.hasOwnProperty.call(patch, 'status')) loadLeads();
+    if (tr.inert) return;
+    tr.inert = true;
+    try {
+      var id = Number(tr.dataset.leadId || 0);
+      var note = q('[data-note]', tr);
+      if (note) { note.textContent = 'Сохраняем…'; note.className = 'ld-save-note'; }
+      var r = await fetch('/api/leads.php?' + AUTH_QUERY, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ id: id }, table.changes(tr), patch))
+      });
+      if (r.status === 401) { window.location.reload(); return; }
+      var d = await r.json();
+      if (!r.ok || !d.ok) {
+        if (note) { note.textContent = d.error || 'Ошибка'; note.className = 'ld-save-note is-error'; }
+        return;
+      }
+      renderSummary(d.summary);
+      table.saved(id);
+      tr.outerHTML = rowHtml(d.lead);
+      var fresh = q('tr[data-lead-id="' + id + '"]');
+      if (fresh) {
+        var n = q('[data-note]', fresh);
+        if (n) { n.textContent = 'Сохранено ✓'; n.className = 'ld-save-note is-ok'; }
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'status')) loadLeads();
+    } catch (e) {
+      if (note) note.textContent = 'Не удалось сохранить. Обновите список.';
+    } finally { tr.inert = false; }
   }
 
   qa('.ld-filter-btn').forEach(function (btn) {
@@ -556,7 +576,7 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
     clearTimeout(searchTimer);
     searchTimer = setTimeout(function () {
       searchQuery = e.target.value.trim();
-      loadLeads();
+      loadLeads(true);
     }, 240);
   });
 
@@ -572,11 +592,11 @@ body.client-portal{margin:0 auto;max-width:1360px;padding:26px 24px 56px;backgro
     var stBtn = e.target.closest('[data-status]');
     if (stBtn) {
       var next = stBtn.classList.contains('is-active') ? 'new' : stBtn.dataset.status;
-      patchLead(tr, { status: next, price: q('[data-price]', tr).value, comment: q('[data-comment]', tr).value });
+      patchLead(tr, {status: next});
       return;
     }
     if (e.target.closest('[data-save]')) {
-      patchLead(tr, { price: q('[data-price]', tr).value, comment: q('[data-comment]', tr).value });
+      patchLead(tr, {});
     }
   });
 

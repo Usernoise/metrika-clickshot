@@ -22,6 +22,9 @@ foreach ($domains as $domain) {
     if (!$site['slide_cookie']['enabled']) {
         $result['warnings'] = array_values(array_diff($result['warnings'], ['asynchronous_counter']));
     }
+    if (!$site['slide_cookie']['enabled'] || !$site['slide_cookie']['block_metrika']) {
+        $result['warnings'] = array_values(array_diff($result['warnings'], ['legacy_metrika_snippet','static_metrika_script','metrika_pixel']));
+    }
     $checks[] = ['domain' => $domain, 'status' => $result['installed'] ? 'installed' : 'unconfirmed', 'warnings' => $result['warnings']];
 }
 $installed = array_filter($checks, static fn(array $check): bool => $check['status'] === 'installed');

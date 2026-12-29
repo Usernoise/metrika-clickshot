@@ -40,6 +40,7 @@ try {
 
   browser = await chromium.launch(process.env.PLAYWRIGHT_CHANNEL ? {channel:process.env.PLAYWRIGHT_CHANNEL} : {});
   const context = await browser.newContext({httpCredentials:{username:'admin',password:'form-test-only'}});
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin ? route.continue() : route.abort());
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror',error=>errors.push(error.message));

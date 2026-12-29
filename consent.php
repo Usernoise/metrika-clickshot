@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS consent_budget (
     hits INTEGER NOT NULL
 );
 SQL);
+    if (!in_array('lead_key', array_column($pdo->query('PRAGMA table_info(consent_receipts)')->fetchAll(), 'name'), true)) {
+        $pdo->exec('ALTER TABLE consent_receipts ADD COLUMN lead_key TEXT');
+    }
+    $pdo->exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_consent_lead_key ON consent_receipts(lead_key)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_receipt_doc ON consent_receipts(site_id,document_hash)');
 }
 
 function consent_defaults(): array
@@ -154,6 +159,8 @@ function consent_document(array $settings): array
     $email = $settings['operator_email'];
     $days = $settings['consent_days'];
     $managed = $settings['block_metrika'];
+    $leadAnalytics = !empty($settings['lead_attribution']) || !empty($settings['lead_telemetry']);
+    $excluded = $leadAnalytics ? 'ответ на обращение' : 'обработку заявок';
     $text = "Согласие на обработку персональных данных для веб-аналитики\n\n"
         . "Перемещая слайдер до конца либо нажимая Enter или пробел на слайдере, я свободно даю указанному ниже оператору согласие на следующую обработку.\n\nОператор: {$name}. Адрес: {$address}. Контакт: {$email}.\n\n"
         . "Цель: статистический анализ посещаемости и использования сайта с помощью Яндекс.Метрики, счётчик {$settings['ym_counter']}.\n"
@@ -167,7 +174,17 @@ function consent_document(array $settings): array
         . ($managed ? "После отзыва новые события аналитики не отправляются; удаление ранее переданных данных рассматривается оператором отдельно.\n"
             : "ClickShot сохраняет отказ и отзыв, но не останавливает отдельно установленную Метрику. Прекращение обработки и удаление ранее переданных данных обеспечивает оператор сайта.\n")
         . "Подтверждение выбора (решение, дата, редакция согласия и случайный номер подтверждения) сохраняется в отдельном журнале согласий этого сайта. IP-адрес и отпечаток устройства в журнал не записываются. Срок хранения подтверждения — " . app_config()['consent_retention_days'] . " дней.\n"
-        . "Отказ от аналитики не препятствует использованию сайта. Это согласие не распространяется на рекламу, рассылки, обработку заявок и другие цели.\n";
+        . "Отказ от аналитики не препятствует использованию сайта. Это согласие не распространяется на рекламу, рассылки, {$excluded} и другие цели.\n";
+    if ($leadAnalytics) {
+        $text .= "Для проверки разрешения используется отдельный случайный ключ связи заявки с журналом согласий.\n";
+    }
+    if (!empty($settings['lead_attribution'])) {
+        $counter = $settings['lead_counter'] ?: $settings['ym_counter'];
+        $text .= "При отправке формы для анализа конверсий ClickShot связывает заявку с ClientID, yclid и UTM. Рекламные метки хранятся в браузере до 90 дней. В счётчик {$counter} передаются идентификатор, цель, дата и при наличии сумма и валюта.\n";
+    }
+    if (!empty($settings['lead_telemetry'])) {
+        $text .= "Для анализа качества трафика ClickShot сохраняет с заявкой IP, User-Agent, сведения об экране, устройстве, часовом поясе, действиях на странице и отпечаток устройства.\n";
+    }
     if ($settings['consent_text'] !== '') $text .= "\nДополнительные условия оператора:\n" . $settings['consent_text'] . "\n";
     $document = ['format' => 1, 'version' => $settings['version'], 'purpose' => 'analytics',
         'policy_url' => $settings['policy_url'], 'operator' => $name, 'text' => $text, 'days' => $days];
@@ -175,12 +192,14 @@ function consent_document(array $settings): array
     return $document;
 }
 
-function prune_consent(PDO $pdo): int
+function prune_consent(PDO $pdo, bool $bounded = false): int
 {
     $cutoff = time() - app_config()['consent_retention_days'] * 86400;
-    $stmt = $pdo->prepare('DELETE FROM consent_receipts WHERE created_at < ?');
+    $limit = $bounded ? ' LIMIT 100' : '';
+    $stmt = $pdo->prepare('DELETE FROM consent_receipts WHERE rowid IN (SELECT rowid FROM consent_receipts WHERE created_at < ?' . $limit . ')');
     $stmt->execute([$cutoff]);
     $count = $stmt->rowCount();
+    if ($bounded) return $count;
     $pdo->prepare('DELETE FROM consent_documents WHERE created_at < ? AND NOT EXISTS
         (SELECT 1 FROM consent_receipts r WHERE r.site_id=consent_documents.site_id AND r.document_hash=consent_documents.document_hash)')
         ->execute([$cutoff]);

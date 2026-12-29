@@ -12,7 +12,7 @@ header('Content-Type: text/html; charset=utf-8');
 window.fixtureGoals = [];
 window.ym = function () { (window.ym.a = window.ym.a || []).push(arguments); };
 window.ym(12345, 'reachGoal', 'fixture_goal');
-if (new URLSearchParams(location.search).get('mode') === 'attribute') {
+if (['attribute','property'].includes(new URLSearchParams(location.search).get('mode'))) {
 const tag = document.createElement('script');
 if (new URLSearchParams(location.search).get('mode') === 'attribute') {
   tag.setAttribute('src', 'https://mc.yandex.ru/metrika/tag.js?id=12345');

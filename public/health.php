@@ -17,7 +17,7 @@ $checks = [
 ];
 
 try {
-    db()->query('SELECT 1')->fetchColumn();
+    check_database_write();
     $checks['database'] = true;
 } catch (Throwable $e) {
     $checks['database'] = false;

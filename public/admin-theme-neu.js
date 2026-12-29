@@ -190,7 +190,7 @@
       var label = empty ? 'нет данных' : diff > 0.1 ? 'Рост' : diff < -0.1 ? 'Спад' : 'Стабильно';
       var glyph = empty ? '–' : diff > 0.1 ? '↑' : diff < -0.1 ? '↓' : '→';
       var color = empty ? 'var(--neu-muted)' : diff > 0.1 ? 'var(--neu-teal)' : diff < -0.1 ? 'var(--neu-alert)' : 'var(--neu-amber)';
-      var when = grouped ? esc(row.label) : relativeDay(index);
+      var when = grouped ? '' : (data.to === data.today ? relativeDay(index) : esc(row.date || row.label));
       return '<div class="neu-row">' +
         '<div class="neu-row-ic" style="color:' + color + '">' + glyph + '</div>' +
         '<div><div class="neu-row-nm">' + esc(row.label) + '</div>' +
@@ -228,7 +228,7 @@
   function startLive() {
     stopLive();
     liveTimer = setInterval(function () {
-      if (typeof window.loadStats === 'function') window.loadStats();
+      if (!document.hidden && !q('[data-tab-panel="stats"]').hidden && typeof window.loadStats === 'function' && !window.loadStats.busy) window.loadStats();
     }, LIVE_INTERVAL);
   }
 
@@ -263,7 +263,15 @@
   /* ── Общий рендер ───────────────────────────────────────────── */
 
   function render(data, animate) {
-    if (!data) return;
+    if (!data) {
+      loadedAt = null;
+      renderChart({});
+      renderDonut({});
+      q('#neu-rows').textContent = '';
+      q('#neu-period').textContent = '';
+      updateAgo();
+      return;
+    }
     renderChart(data);
     renderDonut(data, animate);
     renderActivity(data);

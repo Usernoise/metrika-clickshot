@@ -82,6 +82,132 @@ try {
   for (let i=0;i<100;i++) {try {await fetch(origin+'/health.php');break;}catch {await new Promise(r=>setTimeout(r,25));}}
   browser = await chromium.launch({headless:true,...(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {})});
 
+  for (const mode of ['property','attribute']) {
+    const blocked = await setup();
+    await ready(blocked.page,'?mode='+mode);
+    await blocked.page.getByRole('dialog').waitFor();
+    assert.equal(blocked.external.length,0);
+    await blocked.context.close();
+  }
+  record('Dynamic Yandex tags blocked via src and setAttribute before consent');
+
+  {
+    const {page,context,errors}=await setup({admin:true});
+    php("db()->exec(\"UPDATE site_collection_settings SET slide_cookie_enabled=0 WHERE site_id='browser_other'\");save_lead_settings('browser_other',clean_lead_settings(['enabled'=>true,'client_access_enabled'=>true]));");
+    const token=php("echo lead_settings_raw('browser_other')['client_access_token'];");
+    const leads=[];
+    page.on('request',r=>{if(r.url().endsWith('/api/lead.php')) leads.push(r.postDataJSON())});
+    await page.goto(origin+'/fixture?client=other',{waitUntil:'networkidle'});
+    await page.evaluate(()=>{
+      document.body.innerHTML='<iframe name="done"></iframe>'+
+        '<form class="auth-form"><input type="email" name="email" value="account@example.test"><button>Войти</button></form>'+
+        '<form id="cancelled"><input name="phone" type="tel" value="1234567"><button>Cancel</button></form>'+
+        '<form id="trial" class="trial-form reveal" method="post" target="done" action="/privacy"><input type="tel" name="phone" value="+79000000000"><select name="interest"><option>DJ</option></select><button>Пробное занятие</button></form>';
+      document.addEventListener('submit',e=>{if (e.target.id!=='trial') e.preventDefault()});
+      document.querySelector('.auth-form').dispatchEvent(new CustomEvent('submit_success',{bubbles:true}));
+    });
+    await page.click('.auth-form button');
+    await page.click('#cancelled button');
+    const saved=page.waitForResponse(r=>r.url().endsWith('/api/lead.php'));
+    await page.click('#trial button');
+    assert.equal((await saved).status(),201);
+    await page.waitForLoadState('networkidle');
+    assert.equal(leads.length,1);
+    assert.equal(leads[0].form_id,'trial');
+    assert.equal(leads[0].form_classes,'trial-form reveal');
+    assert.equal(leads[0].fields.interest,'DJ');
+    const portal=await context.newPage();
+    await portal.goto(origin+'/leads.php?token='+token,{waitUntil:'networkidle'});
+    const box=portal.locator('.ld-exclusions');
+    await portal.getByRole('button',{name:'Исключить форму…'}).click();
+    assert.equal(await box.locator('select').inputValue(),'id');
+    assert.equal(await box.locator('input').inputValue(),'trial');
+    await box.getByRole('button',{name:'Исключить',exact:true}).click();
+    await portal.waitForFunction(()=>document.querySelector('#cp-total').textContent==='0');
+    assert.equal(await portal.locator('#cp-tbody tr').count(),0);
+    assert.equal(await page.evaluate(()=>ClickShotMetrika.lead({name:'stale loader'},{formId:'trial'})),false);
+    await page.reload({waitUntil:'networkidle'});
+    const before=leads.length;
+    assert.equal(await page.evaluate(()=>ClickShotMetrika.lead({name:'skipped'},{formId:'trial'})),false);
+    assert.equal(leads.length,before);
+    await box.getByRole('button',{name:'Вернуть'}).click();
+    await portal.waitForFunction(()=>document.querySelector('#cp-total').textContent==='1');
+    await portal.setViewportSize({width:375,height:800});
+    await box.locator('select').selectOption('class');
+    await box.locator('input').fill('.trial-form');
+    await box.getByRole('button',{name:'Исключить',exact:true}).click();
+    await portal.waitForFunction(()=>document.querySelector('#cp-total').textContent==='0');
+    await box.evaluate(el=>el.scrollIntoView({block:'center'}));
+    await portal.screenshot({path:join(output,'exclusions-mobile.png')});
+    assert.ok(await box.evaluate(el=>el.getBoundingClientRect().right<=innerWidth),'Exclusion controls fit mobile');
+    await portal.setViewportSize({width:1280,height:900});
+    await portal.goto(origin+'/',{waitUntil:'networkidle'});
+    await portal.selectOption('#site','browser_other');
+    await portal.locator('[data-neu-tab="leads"]').click();
+    await portal.locator('.ld-exclusions summary').click();
+    await portal.getByText('Класс формы · trial-form').waitFor();
+    await portal.locator('.ld-exclusions').evaluate(el=>el.scrollIntoView({block:'center'}));
+    await portal.screenshot({path:join(output,'exclusions-admin.png')});
+    await portal.locator('.ld-exclusions').getByRole('button',{name:'Вернуть'}).click();
+    await portal.waitForFunction(()=>document.querySelector('#ld-sum-total').textContent==='1');
+    assert.deepEqual(errors,[]);
+    await context.close();
+    php("db()->exec(\"DELETE FROM leads WHERE site_id='browser_other'; UPDATE site_collection_settings SET slide_cookie_enabled=1 WHERE site_id='browser_other'\");save_lead_settings('browser_other',lead_settings_defaults());");
+    record('Account exclusion, native form, late cancellation, client rules, stale loader and reversible admin statistics');
+  }
+
+  // The tracking options are deliberately on. Neither storage nor the API may rely on the client alone.
+  php("save_lead_settings('browser_site',clean_lead_settings(['enabled'=>true,'collect_attribution'=>true,'collect_telemetry'=>true]));");
+  {
+    const {page,context,hits}=await setup();
+    await context.addCookies([{name:'_ym_uid',value:'123456789',url:origin}]);
+    await ready(page,'?yclid=44332211&utm_source=test#private');
+    await page.waitForLoadState('networkidle');
+    assert.equal(hits.find(h=>h.event==='cookie_consent_shown')?.engaged,undefined);
+    assert.equal(await page.evaluate(()=>[...Object.keys(sessionStorage),...Object.keys(localStorage)].some(k=>/lead-session|:utm:|:yclid:/.test(k))),false);
+    await page.getByRole('link',{name:'Продолжить без аналитики'}).click();
+    await page.getByRole('dialog').waitFor({state:'detached'});
+    await page.evaluate(()=>{
+      document.body.insertAdjacentHTML('beforeend','<form method="post"><input type="email" name="email" value="dummy@example.test"></form>');
+      const form=document.querySelector('form');
+      form.onsubmit=e=>e.preventDefault();
+      form.requestSubmit();
+      form.insertAdjacentHTML('beforeend','<input name="pan" autocomplete="cc-number" placeholder="Номер карты" value="DUMMY">');
+      form.dispatchEvent(new CustomEvent('submit_success',{bubbles:true}));
+    });
+    await page.waitForTimeout(300);
+    assert.equal(php("echo db()->query('SELECT count(*) FROM leads')->fetchColumn();"),'0');
+    assert.equal(await page.evaluate(()=>window.ClickShotMetrika.lead({name:'Denied'})),true);
+    const last=()=>JSON.parse(php("echo json_encode(db()->query('SELECT * FROM leads ORDER BY id DESC LIMIT 1')->fetch());"));
+    const denied=last();
+    for(const key of ['client_id','yclid','utm_source','visitor_ip','fingerprint_hash','user_agent']) assert.equal(denied[key],'',key);
+    assert.equal(denied.page_url,origin+'/fixture');
+    await open(page);
+    await grant(page);
+    const secondHit = page.waitForResponse(r=>r.url().includes('/api/hit.php') && r.request().postDataJSON()?.path==='/second');
+    await page.evaluate(()=>{history.pushState({},'','/first');history.pushState({},'','/second')});
+    await secondHit;
+    await page.waitForLoadState('networkidle');
+    await page.goto(origin+'/fixture?yclid=44332211',{waitUntil:'networkidle'});
+    await page.waitForFunction(()=>window.ClickShotConsent.getState().analytics);
+    assert.deepEqual(hits.filter(h=>h.path).map(h=>h.path),['/fixture','/first','/second','/fixture']);
+    assert.equal(hits.filter(h=>h.path && h.newVisit).length,1);
+    assert.equal(await page.evaluate(()=>window.ClickShotMetrika.lead({name:'Accepted'})),true);
+    const accepted=last();
+    assert.equal(accepted.yclid,'44332211');
+    assert.ok(accepted.visitor_ip && accepted.fingerprint_hash && accepted.lead_key);
+    php("lead_update('browser_site',"+accepted.id+",['status'=>'qualified']);");
+    const exportCount=()=>php("echo db()->query('SELECT count(*) FROM leads WHERE '.lead_grant_filter(site_by_id('browser_site')))->fetchColumn();");
+    assert.equal(exportCount(),'1');
+    await open(page);
+    await Promise.all([page.waitForEvent('load'),page.getByRole('link',{name:'Отозвать согласие'}).click()]);
+    assert.equal(exportCount(),'0');
+    assert.equal(await page.evaluate(()=>localStorage.getItem('clickshot:yclid:browser_site')),null);
+    await context.close();
+    record('Lead privacy on refusal and withdrawal, payment and AJAX exclusion, visit continuity and SPA snapshots');
+  }
+  php("save_lead_settings('browser_site',lead_settings_defaults());");
+
   // Initial state, refusal links, policy access and persistence.
   let test = await setup();
   await ready(test.page);
@@ -391,6 +517,11 @@ try {
   const week = 7*24*60*60*1000;
   assert.ok(passRecord.expiresAt-passRecord.now > week-10000 && passRecord.expiresAt-passRecord.now <= week);
   const persistedPass = await test.context.storageState();
+  assert.equal(await test.page.evaluate(()=>ClickShotConsent.getState().challengePassed),true);
+  assert.equal(await test.page.evaluate(expiry=>{
+    Date.now=()=>expiry+1;
+    return ClickShotConsent.getState().challengePassed;
+  },passRecord.expiresAt),false,'Completion must expire even in a running tab');
   await test.page.close();
   test.page = await test.context.newPage();
   await ready(test.page);
@@ -519,6 +650,82 @@ try {
   record('Custom captcha title persists and renders safely in standalone and refusal challenges');
   await test.context.close();
 
+  {
+    const {context,page,errors}=await setup({admin:true});
+    for(const [id,counter] of [['browser_site','1111'],['browser_other','2222']]){
+      const res=await context.request.put(origin+'/api/sites.php',{data:{id,leads:{enabled:true,client_access_enabled:true,ym_counter:counter}}});
+      assert.ok(res.ok());
+    }
+    await page.goto(origin+'/',{waitUntil:'networkidle'});
+    await page.selectOption('#site','browser_site');
+    await page.waitForFunction(()=>window.clickshotStats?.site.id==='browser_site');
+    let release,done;
+    const gate=new Promise(r=>release=r), entered=new Promise(r=>done=r);
+    await page.route('**/api/stats.php?site=browser_other&*',async r=>{await gate;await r.continue()});
+    await page.selectOption('#site','browser_other');
+    assert.ok(await page.locator('#export-csv').isDisabled());
+    release();
+    await page.waitForFunction(()=>window.clickshotStats?.site.id==='browser_other');
+    await page.selectOption('#site','browser_site');
+    await page.locator('[data-neu-tab="leads"]').click();
+    const counter=page.locator('#ld-ym-counter');
+    await page.waitForFunction(()=>document.querySelector('#ld-ym-counter').value==='1111');
+    await page.locator('#ld-settings-details').evaluate(el=>el.open=true);
+    await page.locator('#ld-client-password').fill('fixture-only');
+    let finish;
+    const saveGate=new Promise(r=>finish=r);
+    await page.route('**/api/sites.php',async r=>{
+      const response=await r.fetch();
+      done();
+      await saveGate;
+      await r.fulfill({response});
+    });
+    const saved=page.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/api/sites.php'));
+    await page.locator('#ld-save-settings').click();
+    await entered;
+    await page.selectOption('#site','browser_other');
+    await page.waitForFunction(()=>document.querySelector('#ld-ym-counter').value==='2222');
+    finish();
+    await saved;
+    await page.waitForLoadState('networkidle');
+    assert.equal(await counter.inputValue(),'2222');
+    assert.equal(await page.locator('#ld-client-password').inputValue(),'');
+    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.invite=text}}}));
+    await page.locator('#ld-client-copy-invite').click();
+    assert.equal(await page.evaluate(()=>window.invite.includes('fixture-only')),false);
+    await page.unroute('**/api/sites.php');
+    let deliver,intercept;
+    const pending=new Promise(r=>deliver=r),waiting=new Promise(r=>intercept=r);
+    await page.route('**/api/sites.php',async route=>{
+      intercept();
+      await pending;
+      return route.continue();
+    });
+    await counter.fill('2424');
+    await page.click('#ld-save-settings');
+    await waiting;
+    await page.selectOption('#site','browser_site');
+    await page.waitForFunction(()=>document.querySelector('#ld-ym-counter').value==='1111');
+    await page.selectOption('#site','browser_other');
+    assert.ok(await page.locator('#ld-save-settings').isDisabled());
+    deliver();
+    await page.waitForFunction(()=>document.querySelector('#ld-ym-counter').value==='2424');
+    record('Returning to an edited site waits for its outstanding settings write');
+    php("$p=db();$p->beginTransaction();for($i=0;$i<=200;$i++)$p->prepare(\"INSERT INTO leads(site_id,created_at,contact_name) VALUES('browser_other',?,?)\")->execute([time()+$i,'Row '.$i]);$p->commit();");
+    await page.goto(await page.locator('#ld-client-url').inputValue(),{waitUntil:'networkidle'});
+    await page.getByRole('button',{name:'Далее',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelectorAll('#cp-tbody tr').length===1);
+    const row=page.locator('#cp-tbody tr');
+    assert.ok((await row.innerText()).includes('Row 0'));
+    await row.locator('[data-comment]').fill('Saved from portal');
+    await row.locator('[data-save]').click();
+    await row.locator('[data-note]').filter({hasText:'Сохранено'}).waitFor();
+    assert.equal(php("echo db()->query(\"SELECT comment FROM leads WHERE site_id='browser_other' AND contact_name='Row 0'\")->fetchColumn();"),'Saved from portal');
+    record('Portal pagination and versioned updates on page two');
+    assert.deepEqual(errors,[]);
+    await context.close();
+    record('Site switch clears CSV and rejects late settings and credential responses');
+  }
   writeFileSync(join(output,'results.json'),JSON.stringify(results,null,2));
   console.log(`PASS ${results.length} browser consent scenarios; screenshots: ${output}`);
 } finally {

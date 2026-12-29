@@ -3,8 +3,11 @@ declare(strict_types=1);
 
 // Lead capture, qualification, Yandex Metrika offline conversions and Telegram notifications.
 
+final class LeadConflict extends RuntimeException {}
+
 function migrate_leads(PDO $pdo): void
 {
+    $pdo->exec('DROP VIEW IF EXISTS visible_leads');
     $pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS site_lead_settings (
     site_id TEXT PRIMARY KEY,
@@ -103,8 +106,22 @@ SQL);
         $pdo->exec("ALTER TABLE site_lead_settings ADD COLUMN client_password_hash TEXT NOT NULL DEFAULT ''");
     }
 
+    foreach (['collect_attribution' => 'INTEGER NOT NULL DEFAULT 0', 'collect_telemetry' => 'INTEGER NOT NULL DEFAULT 0',
+        'allowed_fields' => "TEXT NOT NULL DEFAULT ''"] as $column => $definition) {
+        if (!in_array($column, $existingSettingsCols, true)) $pdo->exec("ALTER TABLE site_lead_settings ADD COLUMN {$column} {$definition}");
+    }
+
     $existingCols = array_column($pdo->query('PRAGMA table_info(leads)')->fetchAll(), 'name');
-    $v5Columns = [
+    $missingColumns = [
+        'form_id' => "TEXT NOT NULL DEFAULT ''",
+        'form_classes' => "TEXT NOT NULL DEFAULT ''",
+        'form_path' => "TEXT NOT NULL DEFAULT ''",
+        'revision' => 'INTEGER NOT NULL DEFAULT 1',
+        'lead_key' => "TEXT NOT NULL DEFAULT ''",
+        'ym_counter_id' => "TEXT NOT NULL DEFAULT ''",
+        'ym_job' => "TEXT NOT NULL DEFAULT ''",
+        'ym_attempts' => 'INTEGER NOT NULL DEFAULT 0',
+        'ym_retry_at' => 'INTEGER NOT NULL DEFAULT 0',
         'visitor_ip' => "TEXT NOT NULL DEFAULT ''",
         'ip_subnet' => "TEXT NOT NULL DEFAULT ''",
         'user_agent' => "TEXT NOT NULL DEFAULT ''",
@@ -124,10 +141,56 @@ SQL);
         'risk_flags_json' => "TEXT NOT NULL DEFAULT '[]'",
         'visitor_json' => "TEXT NOT NULL DEFAULT '{}'",
     ];
-    foreach ($v5Columns as $col => $def) {
+    foreach ($missingColumns as $col => $def) {
         if (!in_array($col, $existingCols, true)) {
             $pdo->exec("ALTER TABLE leads ADD COLUMN {$col} {$def}");
         }
+    }
+    $pdo->exec(<<<'SQL'
+CREATE TABLE IF NOT EXISTS lead_exclusions (
+    site_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('id','class','name','path')),
+    value TEXT NOT NULL,
+    PRIMARY KEY (site_id,kind,value)
+);
+CREATE TABLE IF NOT EXISTS lead_uploads (
+    job TEXT PRIMARY KEY, site_id TEXT NOT NULL, counter TEXT NOT NULL, created_at INTEGER NOT NULL,
+    state TEXT NOT NULL, upload_id TEXT NOT NULL DEFAULT '', quantity INTEGER NOT NULL, items TEXT NOT NULL,
+    next_check INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_lead_uploads_due ON lead_uploads(site_id, state, next_check);
+CREATE TABLE IF NOT EXISTS lead_messages (
+    site_id TEXT NOT NULL, lead_id INTEGER NOT NULL, chat_id TEXT NOT NULL, message_id INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (site_id, lead_id, chat_id)
+);
+CREATE INDEX IF NOT EXISTS idx_lead_messages_chat ON lead_messages(site_id,chat_id,message_id);
+CREATE TABLE IF NOT EXISTS lead_updates (
+    site_id TEXT NOT NULL, update_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY(site_id, update_id)
+);
+INSERT OR IGNORE INTO lead_messages(site_id,lead_id,chat_id,message_id)
+    SELECT site_id,id,telegram_chat_id,telegram_message_id FROM leads WHERE telegram_message_id>0 AND telegram_chat_id<>'';
+CREATE TRIGGER IF NOT EXISTS delete_lead_messages_by_id AFTER DELETE ON leads
+    BEGIN DELETE FROM lead_messages WHERE site_id=OLD.site_id AND lead_id=OLD.id; END;
+SQL);
+    if (!in_array('form_path', $existingCols, true)) {
+        $pdo->sqliteCreateFunction('lead_page', 'lead_page_path', 1);
+        $pdo->exec("UPDATE leads SET form_path=lead_page(page_url),
+            form_id=CASE WHEN substr(form_name,1,1)='#' THEN substr(form_name,2) ELSE '' END");
+    }
+    $pdo->exec('CREATE VIEW visible_leads AS SELECT * FROM leads WHERE NOT ' . LEAD_EXCLUDED);
+    if (!in_array('form_id', $existingCols, true)) {
+        $pdo->exec("UPDATE leads SET ym_counter_id=COALESCE(
+            (SELECT NULLIF(ym_counter,'') FROM site_lead_settings WHERE site_id=leads.site_id),
+            (SELECT slide_cookie_ym_counter FROM site_collection_settings WHERE site_id=leads.site_id),'')
+            WHERE ym_counter_id=''");
+        // Preserve pre-journal confirmations so changing a rating cannot resend a known goal.
+        $pdo->exec("INSERT OR IGNORE INTO lead_uploads(job,site_id,counter,created_at,state,upload_id,quantity,items)
+            SELECT 'legacy-'||id,site_id,ym_counter_id,COALESCE(ym_synced_at,created_at),'synced',ym_upload_id,1,
+                json_array(json_array(id,revision,ym_sync_goal,price))
+            FROM leads WHERE ym_sync_status='synced' AND ym_sync_goal<>'' AND NOT EXISTS
+              (SELECT 1 FROM lead_uploads u WHERE u.site_id=leads.site_id AND u.upload_id=leads.ym_upload_id AND u.state='synced')");
     }
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_leads_site_ip ON leads(site_id, visitor_ip, created_at DESC)');
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_leads_site_subnet ON leads(site_id, ip_subnet)');
@@ -138,6 +201,9 @@ function lead_settings_defaults(): array
 {
     return [
         'enabled' => false,
+        'collect_attribution' => false,
+        'collect_telemetry' => false,
+        'allowed_fields' => '',
         'ym_counter' => '',
         'ym_oauth_token' => '',
         'ym_qualified_goal' => 'qualified_lead',
@@ -171,6 +237,9 @@ function lead_settings_raw(string $siteId): array
     }
     return [
         'enabled' => (bool)$row['enabled'],
+        'collect_attribution' => (bool)$row['collect_attribution'],
+        'collect_telemetry' => (bool)$row['collect_telemetry'],
+        'allowed_fields' => (string)$row['allowed_fields'],
         'ym_counter' => (string)$row['ym_counter'],
         'ym_oauth_token' => (string)$row['ym_oauth_token'],
         'ym_qualified_goal' => (string)($row['ym_qualified_goal'] !== '' ? $row['ym_qualified_goal'] : 'qualified_lead'),
@@ -194,6 +263,9 @@ function lead_settings_for_admin(string $siteId, ?array $raw = null): array
     $s = $raw ?? lead_settings_raw($siteId);
     return [
         'enabled' => $s['enabled'],
+        'collect_attribution' => $s['collect_attribution'],
+        'collect_telemetry' => $s['collect_telemetry'],
+        'allowed_fields' => $s['allowed_fields'],
         'ym_counter' => $s['ym_counter'],
         'ym_oauth_configured' => $s['ym_oauth_token'] !== '',
         'ym_qualified_goal' => $s['ym_qualified_goal'],
@@ -217,6 +289,9 @@ function lead_settings_for_browser(array $site): array
     $ymCounter = $s['ym_counter'] !== '' ? $s['ym_counter'] : (string)($site['slide_cookie']['ym_counter'] ?? '');
     return [
         'enabled' => $s['enabled'],
+        'collect_attribution' => $s['collect_attribution'],
+        'collect_telemetry' => $s['collect_telemetry'],
+        'allowed_fields' => $s['allowed_fields'],
         'ym_counter' => $ymCounter !== '' ? $ymCounter : '',
         'capture_selectors' => $s['capture_selectors'],
         'ignore_selectors' => $s['ignore_selectors'],
@@ -235,7 +310,7 @@ function clean_lead_settings(mixed $value, ?array $fallback = null): array
 
     $errors = [];
 
-    foreach (['enabled', 'ym_auto_sync', 'telegram_enabled', 'client_access_enabled'] as $boolKey) {
+    foreach (['enabled', 'collect_attribution', 'collect_telemetry', 'ym_auto_sync', 'telegram_enabled', 'client_access_enabled'] as $boolKey) {
         if (array_key_exists($boolKey, $value)) {
             $settings[$boolKey] = input_bool($value[$boolKey]);
         }
@@ -311,7 +386,7 @@ function clean_lead_settings(mixed $value, ?array $fallback = null): array
         }
     }
 
-    foreach (['capture_selectors' => 500, 'ignore_selectors' => 500] as $selKey => $limit) {
+    foreach (['allowed_fields' => 1000, 'capture_selectors' => 500, 'ignore_selectors' => 500] as $selKey => $limit) {
         if (array_key_exists($selKey, $value)) {
             $settings[$selKey] = input_string($value[$selKey], $selKey, $limit);
         }
@@ -349,18 +424,37 @@ function clean_lead_settings(mixed $value, ?array $fallback = null): array
 
 function save_lead_settings(string $siteId, array $settings): void
 {
+    if ($settings['telegram_enabled'] && $settings['telegram_bot_token'] !== '') {
+        lead_check_bot_owner($siteId, $settings['telegram_bot_token']);
+    }
+    $previous = lead_settings_raw($siteId);
+    $scope = static fn(array $s): array => $s['enabled']
+        ? [$s['collect_attribution'], $s['collect_telemetry'], $s['collect_attribution'] ? $s['ym_counter'] : '']
+        : [false,false,''];
+    if ($scope($previous) !== $scope($settings)) {
+        db()->prepare('UPDATE site_collection_settings SET slide_cookie_version=slide_cookie_version+1
+            WHERE site_id=? AND slide_cookie_enabled=1')->execute([$siteId]);
+    }
+    if ($previous['telegram_bot_token'] !== $settings['telegram_bot_token']) {
+        $settings['telegram_webhook_secret'] = $settings['telegram_bot_token'] === '' ? '' : lead_random_token(20);
+        db()->prepare('DELETE FROM lead_messages WHERE site_id=?')->execute([$siteId]);
+        db()->prepare("UPDATE leads SET telegram_chat_id='',telegram_message_id=0 WHERE site_id=? AND telegram_message_id<>0")->execute([$siteId]);
+    }
     $stmt = db()->prepare(
         'INSERT INTO site_lead_settings(
-            site_id, enabled, ym_counter, ym_oauth_token, ym_qualified_goal, ym_junk_goal, ym_auto_sync,
+            site_id, enabled, collect_attribution, collect_telemetry, allowed_fields, ym_counter, ym_oauth_token, ym_qualified_goal, ym_junk_goal, ym_auto_sync,
             telegram_enabled, telegram_bot_token, telegram_chat_id, telegram_webhook_secret,
             client_access_enabled, client_access_token, client_password_hash, webhook_token, capture_selectors, ignore_selectors, updated_at
         ) VALUES(
-            :site_id, :enabled, :ym_counter, :ym_oauth_token, :ym_qualified_goal, :ym_junk_goal, :ym_auto_sync,
+            :site_id, :enabled, :collect_attribution, :collect_telemetry, :allowed_fields, :ym_counter, :ym_oauth_token, :ym_qualified_goal, :ym_junk_goal, :ym_auto_sync,
             :telegram_enabled, :telegram_bot_token, :telegram_chat_id, :telegram_webhook_secret,
             :client_access_enabled, :client_access_token, :client_password_hash, :webhook_token, :capture_selectors, :ignore_selectors, :updated_at
         )
         ON CONFLICT(site_id) DO UPDATE SET
             enabled = excluded.enabled,
+            collect_attribution = excluded.collect_attribution,
+            collect_telemetry = excluded.collect_telemetry,
+            allowed_fields = excluded.allowed_fields,
             ym_counter = excluded.ym_counter,
             ym_oauth_token = excluded.ym_oauth_token,
             ym_qualified_goal = excluded.ym_qualified_goal,
@@ -381,6 +475,9 @@ function save_lead_settings(string $siteId, array $settings): void
     $stmt->execute([
         ':site_id' => $siteId,
         ':enabled' => (int)$settings['enabled'],
+        ':collect_attribution' => (int)$settings['collect_attribution'],
+        ':collect_telemetry' => (int)$settings['collect_telemetry'],
+        ':allowed_fields' => $settings['allowed_fields'],
         ':ym_counter' => $settings['ym_counter'],
         ':ym_oauth_token' => $settings['ym_oauth_token'],
         ':ym_qualified_goal' => $settings['ym_qualified_goal'],
@@ -554,11 +651,23 @@ function lead_clean_text(mixed $value, int $max = 500): string
     return $value;
 }
 
-function lead_sanitize_fields(mixed $rawFields): array
+function lead_allowed_fields(string $extra): array
+{
+    $names = 'name,fio,fullname,full_name,first_name,last_name,your-name,phone,tel,telephone,your-tel,mobile,email,e-mail,your-email,mail,whatsapp,telegram,city,company,service,product,interest,subject,message,your-message,comment,msg,course,price,budget,tariff,occupation,account,имя,ваше имя,фио,фамилия,фамилия и имя,как вас зовут,телефон,ваш телефон,номер телефона,мобильный телефон,почта,электронная почта,ваш email,город,компания,услуга,продукт,интерес,что интересно,товар,тема,сообщение,комментарий,вопрос,курс,стоимость,бюджет,тариф';
+    return array_values(array_filter(array_map('trim', explode(',', mb_strtolower($names . ',' . $extra))), 'strlen'));
+}
+
+function lead_safe_value(string $value): string
+{
+    return preg_match('/(?:\d[ -]?){13,19}/', $value) ? '' : $value;
+}
+
+function lead_sanitize_fields(mixed $rawFields, string $extra = ''): array
 {
     if (!is_array($rawFields)) {
         return [];
     }
+    $allowed = lead_allowed_fields($extra);
     $clean = [];
     $count = 0;
     foreach ($rawFields as $key => $val) {
@@ -569,10 +678,8 @@ function lead_sanitize_fields(mixed $rawFields): array
         if ($name === '') {
             continue;
         }
-        // Skip passwords, payment cards and CSRF/captcha tokens defensively on the server too.
-        if (preg_match('/(?:passw|pwd|cvv|cvc|card_?num|cc[_-]?|csrf|_token|nonce|recaptcha|hcaptcha|turnstile)/i', $name)) {
-            continue;
-        }
+        if (!in_array(mb_strtolower($name), $allowed, true)
+            || preg_match('/passw|парол|pwd|cvv|cvc|card|карт[аы]|(?:^|\W)pan(?:$|\W)|(?:^|[_-])cc[_-]|csrf|token|nonce|captcha|turnstile|one.time.code|otp/iu', $name)) continue;
         if (is_array($val)) {
             $joined = implode(', ', array_filter(array_map(
                 static fn($item): string => lead_clean_text($item, 300),
@@ -584,9 +691,7 @@ function lead_sanitize_fields(mixed $rawFields): array
         } else {
             $text = lead_clean_text($val, 2000);
         }
-        if ($text === '') {
-            continue;
-        }
+        if (lead_safe_value($text) === '') continue;
         $clean[$name] = $text;
         $count++;
     }
@@ -595,12 +700,12 @@ function lead_sanitize_fields(mixed $rawFields): array
 
 function lead_extract_contacts(array $fields, array $explicit = []): array
 {
-    $name = lead_clean_text($explicit['contact_name'] ?? '', 200);
-    $phone = lead_clean_text($explicit['contact_phone'] ?? '', 100);
-    $email = lead_clean_text($explicit['contact_email'] ?? '', 200);
+    $name = lead_safe_value(lead_clean_text($explicit['contact_name'] ?? '', 200));
+    $phone = lead_safe_value(lead_clean_text($explicit['contact_phone'] ?? '', 100));
+    $email = lead_safe_value(lead_clean_text($explicit['contact_email'] ?? '', 200));
 
     foreach ($fields as $label => $value) {
-        $lower = mb_strtolower($label, 'UTF-8');
+        $lower = mb_strtolower((string)$label, 'UTF-8');
         if ($email === '' && (filter_var($value, FILTER_VALIDATE_EMAIL) !== false || preg_match('/(?:email|e-mail|mail|почт)/iu', $lower))) {
             if (filter_var($value, FILTER_VALIDATE_EMAIL) !== false) {
                 $email = mb_substr($value, 0, 200);
@@ -632,7 +737,7 @@ function lead_request_ip(): string
     $isPrivateProxy = $remote !== '' && filter_var($remote, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
 
     $candidates = [];
-    if (!empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
+    if ($isPrivateProxy && !empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
         $candidates[] = trim((string)$_SERVER['HTTP_CF_CONNECTING_IP']);
     }
     if ($isPrivateProxy) {
@@ -807,14 +912,14 @@ function lead_collect_visitor_info(array $input, bool $fromBrowser = true): arra
     $timeOnSite = lead_int_or_null($raw['time_on_site'] ?? null, 0, 864000);
     $timeOnPage = lead_int_or_null($raw['time_on_page'] ?? null, 0, 864000);
     $pagesViewed = max(1, (int)(lead_int_or_null($raw['pages_viewed'] ?? 1, 1, 1000) ?? 1));
-    $landingUrl = lead_clean_text($raw['landing_url'] ?? '', 2048);
+    $landingUrl = lead_url($raw['landing_url'] ?? '');
 
     $mouseMoves = lead_int_or_null($raw['mouse_moves'] ?? null, 0, 1000000);
     $scrollEvents = lead_int_or_null($raw['scroll_events'] ?? null, 0, 1000000);
     $maxScrollPct = lead_int_or_null($raw['max_scroll_pct'] ?? null, 0, 100);
     $keyStrokes = lead_int_or_null($raw['key_strokes'] ?? null, 0, 1000000);
     $touchEvents = lead_int_or_null($raw['touch_events'] ?? null, 0, 1000000);
-    $slideCookiePassed = array_key_exists('slide_cookie_passed', $raw) ? (bool)$raw['slide_cookie_passed'] : null;
+    $slideCookiePassed = isset($raw['slide_cookie_passed']) ? (bool)$raw['slide_cookie_passed'] : null;
 
     $secChUa = $fromBrowser ? lead_clean_text((string)($_SERVER['HTTP_SEC_CH_UA'] ?? ''), 300) : '';
     $secChPlatform = $fromBrowser ? lead_clean_text((string)($_SERVER['HTTP_SEC_CH_UA_PLATFORM'] ?? ''), 80) : '';
@@ -946,7 +1051,7 @@ function lead_compute_risk_signals(PDO $pdo, string $siteId, array $info, string
     }
 
     if ($info['visitor_ip'] !== '') {
-        $stmt = $pdo->prepare('SELECT COUNT(*) FROM leads WHERE site_id = ? AND visitor_ip = ? AND created_at >= ?');
+        $stmt = $pdo->prepare('SELECT COUNT(*) FROM visible_leads WHERE site_id = ? AND visitor_ip = ? AND created_at >= ?');
         $stmt->execute([$siteId, $info['visitor_ip'], $now - 7 * 86400]);
         if ((int)$stmt->fetchColumn() >= 1) {
             $flags[] = 'repeat_ip';
@@ -955,7 +1060,7 @@ function lead_compute_risk_signals(PDO $pdo, string $siteId, array $info, string
     }
 
     if ($info['fingerprint_hash'] !== '') {
-        $stmt = $pdo->prepare('SELECT COUNT(*) FROM leads WHERE site_id = ? AND fingerprint_hash = ? AND created_at >= ?');
+        $stmt = $pdo->prepare('SELECT COUNT(*) FROM visible_leads WHERE site_id = ? AND fingerprint_hash = ? AND created_at >= ?');
         $stmt->execute([$siteId, $info['fingerprint_hash'], $now - 7 * 86400]);
         if ((int)$stmt->fetchColumn() >= 1) {
             $flags[] = 'repeat_fingerprint';
@@ -974,39 +1079,82 @@ function lead_compute_risk_signals(PDO $pdo, string $siteId, array $info, string
     ];
 }
 
+function lead_url(mixed $url, bool $originOnly = false): string
+{
+    $url = lead_clean_text($url, 2048);
+    $host = http_url_host($url);
+    if ($host === '') return '';
+    $port = parse_url($url, PHP_URL_PORT);
+    $origin = strtolower(parse_url($url, PHP_URL_SCHEME)) . '://' . $host . ($port ? ':' . $port : '');
+    return $origin . ($originOnly ? '/' : clean_path($url));
+}
+
+// A separate random key permits checking revocation without copying the receipt into leads.
+function lead_grant_filter(array $site): string
+{
+    $settings = $site['slide_cookie'];
+    if (!$settings['enabled']) return "leads.lead_key=''";
+    if (!consent_ready($settings)) return '0';
+    $hash = db()->quote(consent_document($settings)['hash']);
+    return "EXISTS (SELECT 1 FROM consent_receipts r WHERE r.site_id=leads.site_id AND r.lead_key=leads.lead_key
+        AND r.document_hash={$hash} AND r.decision='granted' AND r.revoked_at IS NULL AND r.expires_at>strftime('%s','now'))";
+}
+
+// One predicate for incoming submissions and the historical records in visible_leads.
+const LEAD_EXCLUDED = <<<'SQL'
+EXISTS (SELECT 1 FROM lead_exclusions e WHERE e.site_id=leads.site_id AND (
+    (e.kind='id' AND e.value=leads.form_id) OR
+    (e.kind='class' AND instr(' '||leads.form_classes||' ', ' '||e.value||' ')>0) OR
+    (e.kind='name' AND e.value=leads.form_name) OR
+    (e.kind='path' AND e.value=leads.form_path)
+))
+SQL;
+
+function lead_exclusions(string $siteId): array
+{
+    $stmt = db()->prepare('SELECT kind,value FROM lead_exclusions WHERE site_id=? ORDER BY kind,value');
+    $stmt->execute([$siteId]);
+    return $stmt->fetchAll();
+}
+
+function lead_set_exclusion(string $siteId, array $input): void
+{
+    $kind = $input['kind'] ?? '';
+    $value = input_string($input['value'] ?? '', 'value', 500);
+    $exclude = input_bool($input['exclude'] ?? null);
+    if (!in_array($kind, ['id','class','name','path'], true) || $value === '') {
+        throw new InvalidArgumentException('Укажите тип и значение исключения');
+    }
+    if ($kind === 'id' || $kind === 'class') {
+        if (str_starts_with($value, $kind === 'id' ? '#' : '.')) $value = substr($value, 1);
+        if (!preg_match('/^[^\s\x00-\x1F,]{1,128}$/u', $value)) {
+            throw new InvalidArgumentException('Укажите один ID или класс без пробелов и запятых');
+        }
+    } elseif ($kind === 'path') {
+        if (!preg_match('~^/(?!/)[^?#]*$~u', $value)) throw new InvalidArgumentException('Укажите путь от / без параметров');
+        $value = clean_path($value);
+    } elseif (mb_strlen($value) > 200) {
+        throw new InvalidArgumentException('Название формы не должно превышать 200 символов');
+    }
+    $sql = $exclude ? 'INSERT OR IGNORE INTO lead_exclusions(site_id,kind,value) VALUES(?,?,?)'
+        : 'DELETE FROM lead_exclusions WHERE site_id=? AND kind=? AND value=?';
+    $pdo = db();
+    $pdo->beginTransaction();
+    try {
+        $pdo->prepare($sql)->execute([$siteId,$kind,$value]);
+        if ($exclude && count(lead_exclusions($siteId)) > 100) {
+            throw new InvalidArgumentException('На сайте уже 100 исключений');
+        }
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+}
+
 function lead_create(string $siteId, array $input, string $sourceType = 'form'): array
 {
-    $fields = lead_sanitize_fields($input['fields'] ?? []);
-    $contacts = lead_extract_contacts($fields, $input);
-
-    $clientId = lead_clean_id($input['client_id'] ?? $input['clientId'] ?? '', 128);
-    $yclid = lead_clean_id($input['yclid'] ?? '', 128);
-    $pageUrl = lead_clean_text($input['page_url'] ?? $input['pageUrl'] ?? '', 2048);
-    $referrer = lead_clean_text($input['referrer'] ?? '', 1024);
-    $formName = lead_clean_text($input['form_name'] ?? $input['formName'] ?? '', 200);
-
-    $utmSource = clean_utm($input['utm_source'] ?? '');
-    $utmMedium = clean_utm($input['utm_medium'] ?? '');
-    $utmCampaign = clean_utm($input['utm_campaign'] ?? '');
-    $utmContent = clean_utm($input['utm_content'] ?? '');
-    $utmTerm = clean_utm($input['utm_term'] ?? '');
-
-    if ($fields === [] && $contacts['contact_name'] === '' && $contacts['contact_phone'] === '' && $contacts['contact_email'] === '') {
-        throw new InvalidArgumentException('Пустая заявка: не найдены поля формы');
-    }
-
-    $fieldsJson = json_encode($fields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-    $dedupPayload = implode('|', [
-        $siteId,
-        mb_strtolower($formName, 'UTF-8'),
-        mb_strtolower($contacts['contact_phone'], 'UTF-8'),
-        mb_strtolower($contacts['contact_email'], 'UTF-8'),
-        $fieldsJson,
-    ]);
-    $dedupHash = hash('sha256', $dedupPayload);
     $now = time();
-    $visitorInfo = lead_collect_visitor_info($input, $sourceType !== 'webhook');
-
     $pdo = db();
     $pdo->beginTransaction();
     try {
@@ -1020,9 +1168,75 @@ function lead_create(string $siteId, array $input, string $sourceType = 'form'):
             throw new OverflowException();
         }
 
+        $site = site_by_id($siteId);
+        $settings = lead_settings_raw($siteId);
+        if (!$site || !$settings['enabled']) throw new InvalidArgumentException('Сбор заявок выключен');
+        $rawPage = lead_clean_text($input['page_url'] ?? $input['pageUrl'] ?? '', 2048);
+        $pageUrl = lead_url($rawPage);
+        $formPath = str_starts_with($rawPage, '/') && !str_starts_with($rawPage, '//') ? clean_path($rawPage) : lead_page_path($pageUrl);
+        $formName = lead_clean_text($input['form_name'] ?? $input['formName'] ?? '', 200);
+        $formId = lead_clean_text($input['form_id'] ?? $input['formId'] ?? '', 128);
+        if ($formId === '' && str_starts_with($formName, '#')) $formId = substr($formName, 1);
+        $formClasses = preg_replace('/\s+/u', ' ', lead_clean_text($input['form_classes'] ?? $input['formClasses'] ?? '', 512));
+        $check = $pdo->prepare('SELECT ' . LEAD_EXCLUDED .
+            ' FROM (SELECT ? AS site_id, ? AS form_id, ? AS form_classes, ? AS form_name, ? AS form_path) leads');
+        $check->execute([$siteId,$formId,$formClasses,$formName,$formPath]);
+        if ($check->fetchColumn()) {
+            $pdo->rollBack();
+            return ['lead'=>null,'duplicate'=>false,'updated'=>false,'excluded'=>true];
+        }
+        $fields = lead_sanitize_fields($input['fields'] ?? [], $settings['allowed_fields']);
+        $fieldsJson = json_encode($fields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        ksort($fields);
+        $contacts = lead_extract_contacts($fields, $input);
+
+        $leadKey = '';
+        $granted = !$site['slide_cookie']['enabled'];
+        if (!$granted && consent_ready($site['slide_cookie'])) {
+            $key = lead_clean_id($input['lead_key'] ?? '');
+            if ($key !== '') {
+                $stmt = $pdo->prepare('SELECT 1 FROM consent_receipts WHERE site_id=? AND lead_key=?
+                    AND document_hash=? AND decision=\'granted\' AND revoked_at IS NULL AND expires_at>?');
+                $stmt->execute([$siteId, $key, consent_document($site['slide_cookie'])['hash'], $now]);
+                if ($stmt->fetchColumn()) {
+                    $leadKey = $key;
+                    $granted = true;
+                }
+            }
+        }
+        $track = $granted && $settings['collect_attribution'];
+        $telemetry = $granted && $settings['collect_telemetry'] && $sourceType !== 'webhook';
+        $clientId = $track ? lead_clean_id($input['client_id'] ?? $input['clientId'] ?? '') : '';
+        $yclid = $track ? lead_clean_id($input['yclid'] ?? '') : '';
+        $referrer = $track ? lead_url($input['referrer'] ?? '', true) : '';
+
+        $utmSource = $track ? clean_utm($input['utm_source'] ?? '') : '';
+        $utmMedium = $track ? clean_utm($input['utm_medium'] ?? '') : '';
+        $utmCampaign = $track ? clean_utm($input['utm_campaign'] ?? '') : '';
+        $utmContent = $track ? clean_utm($input['utm_content'] ?? '') : '';
+        $utmTerm = $track ? clean_utm($input['utm_term'] ?? '') : '';
+
+        if ($fields === [] && $contacts['contact_name'] === '' && $contacts['contact_phone'] === '' && $contacts['contact_email'] === '') {
+            throw new InvalidArgumentException('Пустая заявка: не найдены поля формы');
+        }
+
+        $dedupPayload = json_encode([
+            $siteId,
+            mb_strtolower($formName, 'UTF-8'),
+            mb_strtolower($contacts['contact_phone'], 'UTF-8'),
+            mb_strtolower($contacts['contact_email'], 'UTF-8'),
+            mb_strtolower($contacts['contact_name'], 'UTF-8'),
+            $fields, $leadKey, $formId, $formId === '' ? $formClasses : '', lead_clean_id($input['submission_id'] ?? ''),
+        ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        $dedupHash = hash('sha256', $dedupPayload);
+        $visitorInfo = lead_collect_visitor_info($telemetry ? $input : [], $telemetry);
+        if (isset($input['challenge_passed']) && is_bool($input['challenge_passed'])) {
+            $visitorInfo['visitor_data']['slide_cookie_passed'] = $input['challenge_passed'];
+        }
+
         // Deduplicate identical submissions within 15 seconds (e.g. submit + Tilda/CF7 adapter firing together).
         $dupStmt = $pdo->prepare(
-            'SELECT * FROM leads WHERE site_id = ? AND dedup_hash = ? AND created_at >= ? ORDER BY id DESC LIMIT 1'
+            'SELECT * FROM visible_leads WHERE site_id = ? AND dedup_hash = ? AND created_at >= ? ORDER BY id DESC LIMIT 1'
         );
         $dupStmt->execute([$siteId, $dedupHash, $now - 15]);
         $existing = $dupStmt->fetch();
@@ -1032,30 +1246,36 @@ function lead_create(string $siteId, array $input, string $sourceType = 'form'):
             $newCid = $existing['client_id'] !== '' ? $existing['client_id'] : $clientId;
             $newYclid = $existing['yclid'] !== '' ? $existing['yclid'] : $yclid;
             if ($newCid !== $existing['client_id'] || $newYclid !== $existing['yclid']) {
-                $pdo->prepare('UPDATE leads SET client_id = ?, yclid = ? WHERE id = ?')
-                    ->execute([$newCid, $newYclid, $existing['id']]);
+                if ($existing['ym_sync_status'] === 'skipped' && $existing['client_id'] === '' && $existing['yclid'] === '' && $existing['ym_sync_goal'] !== '') {
+                    $existing['ym_sync_status'] = 'pending';
+                    $existing['ym_sync_error'] = '';
+                }
+                $pdo->prepare('UPDATE leads SET client_id=?, yclid=?, ym_sync_status=?, ym_sync_error=? WHERE site_id=? AND id=?')
+                    ->execute([$newCid, $newYclid, $existing['ym_sync_status'], $existing['ym_sync_error'], $siteId, $existing['id']]);
                 $existing['client_id'] = $newCid;
                 $existing['yclid'] = $newYclid;
                 $updated = true;
             }
             $pdo->commit();
-            return ['lead' => lead_format_row($existing), 'duplicate' => true, 'updated' => $updated];
+            $lead = lead_format_row($existing);
+            if ($updated) $lead = lead_auto_sync($lead, $settings);
+            return ['lead' => $lead, 'duplicate' => true, 'updated' => $updated];
         }
 
-        $risk = lead_compute_risk_signals($pdo, $siteId, $visitorInfo, $clientId, $yclid, $now);
+        $risk = $telemetry ? lead_compute_risk_signals($pdo, $siteId, $visitorInfo, $clientId, $yclid, $now) : ['flags'=>[], 'score'=>0];
         $riskFlagsJson = json_encode($risk['flags'], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         $visitorJson = json_encode($visitorInfo['visitor_data'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
 
         $stmt = $pdo->prepare(
             'INSERT INTO leads(
-                site_id, created_at, status, comment, client_id, yclid, page_url, referrer, form_name, source_type,
+                site_id, lead_key, form_id, form_classes, form_path, ym_counter_id, created_at, status, comment, client_id, yclid, page_url, referrer, form_name, source_type,
                 utm_source, utm_medium, utm_campaign, utm_content, utm_term,
                 contact_name, contact_phone, contact_email, fields_json, dedup_hash,
                 visitor_ip, ip_subnet, user_agent, browser, os, device, language, timezone,
                 screen_res, gpu_renderer, fingerprint_hash, time_on_site, time_on_page, pages_viewed,
                 is_webdriver, risk_score, risk_flags_json, visitor_json
             ) VALUES(
-                :site_id, :created_at, \'new\', \'\', :client_id, :yclid, :page_url, :referrer, :form_name, :source_type,
+                :site_id, :lead_key, :form_id, :form_classes, :form_path, :ym_counter_id, :created_at, \'new\', \'\', :client_id, :yclid, :page_url, :referrer, :form_name, :source_type,
                 :utm_source, :utm_medium, :utm_campaign, :utm_content, :utm_term,
                 :contact_name, :contact_phone, :contact_email, :fields_json, :dedup_hash,
                 :visitor_ip, :ip_subnet, :user_agent, :browser, :os, :device, :language, :timezone,
@@ -1065,6 +1285,11 @@ function lead_create(string $siteId, array $input, string $sourceType = 'form'):
         );
         $stmt->execute([
             ':site_id' => $siteId,
+            ':lead_key' => $leadKey,
+            ':form_id' => $formId,
+            ':form_classes' => $formClasses,
+            ':form_path' => $formPath,
+            ':ym_counter_id' => lead_effective_ym_counter($site, $settings),
             ':created_at' => $now,
             ':client_id' => $clientId,
             ':yclid' => $yclid,
@@ -1102,6 +1327,7 @@ function lead_create(string $siteId, array $input, string $sourceType = 'form'):
             ':visitor_json' => $visitorJson,
         ]);
         $leadId = (int)$pdo->lastInsertId();
+        lead_queue_telegram($siteId, $leadId, $settings);
         $pdo->commit();
 
         $lead = lead_by_id($siteId, $leadId);
@@ -1130,6 +1356,7 @@ function lead_format_row(array $row): array
     }
     return [
         'id' => (int)$row['id'],
+        'version' => (int)$row['revision'],
         'site_id' => (string)$row['site_id'],
         'created_at' => (int)$row['created_at'],
         'created_at_iso' => date(DATE_ATOM, (int)$row['created_at']),
@@ -1142,6 +1369,9 @@ function lead_format_row(array $row): array
         'yclid' => (string)($row['yclid'] ?? ''),
         'page_url' => (string)($row['page_url'] ?? ''),
         'referrer' => (string)($row['referrer'] ?? ''),
+        'form_id' => $row['form_id'],
+        'form_classes' => $row['form_classes'],
+        'form_path' => $row['form_path'],
         'form_name' => (string)($row['form_name'] ?? ''),
         'source_type' => (string)($row['source_type'] ?? 'form'),
         'utm_source' => (string)($row['utm_source'] ?? ''),
@@ -1171,7 +1401,8 @@ function lead_format_row(array $row): array
         'risk_score' => (int)($row['risk_score'] ?? 0),
         'risk_flags' => $riskFlags,
         'visitor' => $visitor,
-        'ym_sync_status' => (string)($row['ym_sync_status'] ?? 'none'),
+        'ym_sync_status' => $row['ym_sync_status'] === 'pending' && $row['ym_job'] !== ''
+            ? 'processing' : $row['ym_sync_status'],
         'ym_sync_goal' => (string)($row['ym_sync_goal'] ?? ''),
         'ym_upload_id' => (string)($row['ym_upload_id'] ?? ''),
         'ym_sync_error' => (string)($row['ym_sync_error'] ?? ''),
@@ -1183,7 +1414,7 @@ function lead_format_row(array $row): array
 
 function lead_by_id(string $siteId, int $leadId): ?array
 {
-    $stmt = db()->prepare('SELECT * FROM leads WHERE site_id = ? AND id = ?');
+    $stmt = db()->prepare('SELECT * FROM visible_leads WHERE site_id = ? AND id = ?');
     $stmt->execute([$siteId, $leadId]);
     $row = $stmt->fetch();
     return $row ? lead_format_row($row) : null;
@@ -1224,30 +1455,27 @@ function leads_list(string $siteId, array $filters = []): array
         $where[] = 'risk_flags_json LIKE :rflag';
         $params[':rflag'] = '%"' . $filterValue . '"%';
     } elseif ($filterField === 'page' && $filterValue !== '') {
-        $where[] = 'page_url LIKE :fpage';
-        $params[':fpage'] = '%' . $filterValue . '%';
+        $where[] = 'form_path = :fpage';
+        $params[':fpage'] = $filterValue;
     } elseif ($filterField === 'utm' && $filterValue !== '') {
         $parts = array_map('trim', explode(' / ', $filterValue));
-        if (!empty($parts[0]) && $parts[0] !== '(нет)') {
-            $where[] = 'utm_source = :futm_s';
-            $params[':futm_s'] = $parts[0];
-        }
-        if (isset($parts[1]) && $parts[1] !== '' && $parts[1] !== '(нет)') {
-            $where[] = 'utm_campaign = :futm_c';
-            $params[':futm_c'] = $parts[1];
+        foreach (['utm_source','utm_campaign'] as $i => $column) {
+            if (!isset($parts[$i])) continue;
+            $where[] = "{$column} = :{$column}";
+            $params[":{$column}"] = $parts[$i] === '(нет)' ? '' : $parts[$i];
         }
     }
 
     $search = trim((string)($filters['q'] ?? ''));
     if ($search !== '') {
-        $where[] = '(contact_name LIKE :q OR contact_phone LIKE :q OR contact_email LIKE :q OR comment LIKE :q OR fields_json LIKE :q OR client_id LIKE :q OR yclid LIKE :q OR page_url LIKE :q OR form_name LIKE :q OR visitor_ip LIKE :q OR ip_subnet LIKE :q OR browser LIKE :q OR os LIKE :q OR gpu_renderer LIKE :q OR fingerprint_hash LIKE :q OR timezone LIKE :q OR visitor_json LIKE :q)';
+        $where[] = '(contact_name LIKE :q OR contact_phone LIKE :q OR contact_email LIKE :q OR comment LIKE :q OR fields_json LIKE :q OR client_id LIKE :q OR yclid LIKE :q OR page_url LIKE :q OR form_name LIKE :q OR form_id LIKE :q OR form_classes LIKE :q OR visitor_ip LIKE :q OR ip_subnet LIKE :q OR browser LIKE :q OR os LIKE :q OR gpu_renderer LIKE :q OR fingerprint_hash LIKE :q OR timezone LIKE :q OR visitor_json LIKE :q)';
         $params[':q'] = '%' . $search . '%';
     }
 
     $limit = max(1, min(500, (int)($filters['limit'] ?? 200)));
     $offset = max(0, (int)($filters['offset'] ?? 0));
 
-    $sql = 'SELECT * FROM leads WHERE ' . implode(' AND ', $where) . ' ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset';
+    $sql = 'SELECT * FROM visible_leads WHERE ' . implode(' AND ', $where) . ' ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset';
     $stmt = db()->prepare($sql);
     foreach ($params as $key => $val) {
         $stmt->bindValue($key, $val);
@@ -1257,6 +1485,9 @@ function leads_list(string $siteId, array $filters = []): array
     $stmt->execute();
     $rows = array_map('lead_format_row', $stmt->fetchAll());
 
+    $count = db()->prepare('SELECT COUNT(*) FROM visible_leads WHERE ' . implode(' AND ', $where));
+    $count->execute($params);
+    $page = ['total' => (int)$count->fetchColumn(), 'limit' => $limit, 'offset' => $offset];
     $summaryStmt = db()->prepare(
         "SELECT
             COUNT(*) AS total,
@@ -1266,7 +1497,7 @@ function leads_list(string $siteId, array $filters = []): array
             SUM(CASE WHEN ym_sync_status = 'pending' THEN 1 ELSE 0 END) AS pending_sync,
             SUM(CASE WHEN ym_sync_status = 'synced' THEN 1 ELSE 0 END) AS synced_count,
             SUM(CASE WHEN ym_sync_status = 'error' THEN 1 ELSE 0 END) AS error_count
-         FROM leads WHERE site_id = ?"
+         FROM visible_leads WHERE site_id = ?"
     );
     $summaryStmt->execute([$siteId]);
     $rawSummary = $summaryStmt->fetch() ?: [];
@@ -1280,7 +1511,12 @@ function leads_list(string $siteId, array $filters = []): array
         'error' => (int)($rawSummary['error_count'] ?? 0),
     ];
 
-    return ['leads' => $rows, 'summary' => $summary];
+    return ['leads' => $rows, 'summary' => $summary, 'page' => $page];
+}
+
+function lead_page_path(string $url): string
+{
+    return $url === '' ? '' : (parse_url($url, PHP_URL_PATH) ?: '/');
 }
 
 function leads_patterns(string $siteId, string $scope = 'all'): array
@@ -1289,14 +1525,14 @@ function leads_patterns(string $siteId, string $scope = 'all'): array
         $scope = 'all';
     }
     $stmt = db()->prepare(
-        'SELECT status, created_at, client_id, yclid, page_url, utm_source, utm_campaign,
+        'SELECT status, created_at, client_id, yclid, form_path, utm_source, utm_campaign,
                 visitor_ip, ip_subnet, browser, os, device, language, timezone, screen_res,
                 gpu_renderer, fingerprint_hash, time_on_site, time_on_page, pages_viewed,
                 is_webdriver, risk_score, risk_flags_json, visitor_json
-         FROM leads WHERE site_id = ? ORDER BY created_at DESC LIMIT 5000'
+         FROM visible_leads WHERE site_id = ? ORDER BY created_at DESC LIMIT 5000'
     );
     $stmt->execute([$siteId]);
-    $allRows = $stmt->fetchAll();
+    $totalAnalyzed = 0;
 
     $dims = [
         'ip' => [],
@@ -1349,7 +1585,8 @@ function leads_patterns(string $siteId, string $scope = 'all'): array
     };
 
     $scopeCount = 0;
-    foreach ($allRows as $row) {
+    while ($row = $stmt->fetch()) {
+        $totalAnalyzed++;
         $st = (string)$row['status'];
         $inScope = ($scope === 'all') || ($st === $scope);
         if ($inScope) {
@@ -1364,13 +1601,9 @@ function leads_patterns(string $siteId, string $scope = 'all'): array
             }
         }
 
-        $pagePath = '';
-        if ($row['page_url'] !== '') {
-            $p = parse_url((string)$row['page_url'], PHP_URL_PATH);
-            $pagePath = is_string($p) && $p !== '' ? $p : (string)$row['page_url'];
-        }
+        $pagePath = $row['form_path'];
         $utmLabel = ($row['utm_source'] !== '' || $row['utm_campaign'] !== '')
-            ? (($row['utm_source'] ?: '(нет)') . ' / ' . ($row['utm_campaign'] ?: '(нет)'))
+            ? (($row['utm_source'] !== '' ? $row['utm_source'] : '(нет)') . ' / ' . ($row['utm_campaign'] !== '' ? $row['utm_campaign'] : '(нет)'))
             : '';
 
         $bump($dims['ip'], (string)$row['visitor_ip'], $st, $inScope);
@@ -1470,7 +1703,7 @@ function leads_patterns(string $siteId, string $scope = 'all'): array
     return [
         'scope' => $scope,
         'scope_count' => $scopeCount,
-        'total_analyzed' => count($allRows),
+        'total_analyzed' => $totalAnalyzed,
         'behavior' => [
             'all' => $finalizeBehavior($behaviorRaw['all']),
             'qualified' => $finalizeBehavior($behaviorRaw['qualified']),
@@ -1483,11 +1716,29 @@ function leads_patterns(string $siteId, string $scope = 'all'): array
 
 function lead_update(string $siteId, int $leadId, array $input): array
 {
+    $pdo = db();
+    if ($pdo->inTransaction()) return lead_apply_update($siteId, $leadId, $input);
+    $pdo->exec('BEGIN IMMEDIATE');
+    try {
+        $lead = lead_apply_update($siteId, $leadId, $input);
+        $pdo->exec('COMMIT');
+    } catch (Throwable $error) {
+        $pdo->exec('ROLLBACK');
+        throw $error;
+    }
+    return lead_auto_sync($lead, lead_settings_raw($siteId));
+}
+
+function lead_apply_update(string $siteId, int $leadId, array $input): array
+{
     $existing = lead_by_id($siteId, $leadId);
     if (!$existing) {
         throw new InvalidArgumentException('Заявка не найдена');
     }
 
+    if (array_key_exists('version', $input) && $input['version'] !== $existing['version']) {
+        throw new LeadConflict('Заявка уже изменена. Скопируйте свои правки и обновите страницу.');
+    }
     $settings = lead_settings_raw($siteId);
     $status = $existing['status'];
     $statusChanged = false;
@@ -1507,7 +1758,7 @@ function lead_update(string $siteId, int $leadId, array $input): array
 
     $comment = $existing['comment'];
     if (array_key_exists('comment', $input)) {
-        $comment = lead_clean_text($input['comment'], 2000);
+        $comment = lead_clean_text(input_string($input['comment'], 'комментарий (до 2000 символов)', 2000), 2000);
     }
 
     $price = $existing['price'];
@@ -1529,76 +1780,64 @@ function lead_update(string $siteId, int $leadId, array $input): array
         }
     }
 
-    $syncStatus = $existing['ym_sync_status'];
-    $syncGoal = $existing['ym_sync_goal'];
-    $syncError = $existing['ym_sync_error'];
-    $syncedAt = $existing['ym_synced_at'];
-    $uploadId = $existing['ym_upload_id'];
-
-    if ($statusChanged || ($priceChanged && $status !== 'new')) {
-        if ($status === 'qualified') {
-            $goal = $settings['ym_qualified_goal'] !== '' ? $settings['ym_qualified_goal'] : 'qualified_lead';
-            $syncGoal = $goal;
-            if ($existing['client_id'] === '' && $existing['yclid'] === '') {
-                $syncStatus = 'skipped';
-                $syncError = 'Нет ClientID и yclid для передачи в Метрику';
-            } else {
-                $syncStatus = 'pending';
-                $syncError = '';
-            }
-        } elseif ($status === 'junk') {
-            if ($settings['ym_junk_goal'] !== '') {
-                $syncGoal = $settings['ym_junk_goal'];
-                if ($existing['client_id'] === '' && $existing['yclid'] === '') {
-                    $syncStatus = 'skipped';
-                    $syncError = 'Нет ClientID и yclid для передачи в Метрику';
+    $params = [$status, $statusUpdatedAt, $price, $comment];
+    $set = 'status=?,status_updated_at=?,price=?,comment=?,revision=revision+1';
+    if ($statusChanged) {
+        $goal = match ($status) {
+            'qualified' => $settings['ym_qualified_goal'] ?: 'qualified_lead',
+            'junk' => $settings['ym_junk_goal'],
+            default => '',
+        };
+        $hasId = $existing['client_id'] !== '' || $existing['yclid'] !== '';
+        $state = $goal === '' ? 'none' : ($hasId ? 'pending' : 'skipped');
+        $error = $state === 'skipped' ? 'Нет ClientID и yclid для передачи в Метрику' : '';
+        $counter = lead_effective_ym_counter(site_by_id($siteId), $settings);
+        $query = db()->prepare('SELECT ym_counter_id FROM leads WHERE site_id=? AND id=?');
+        $query->execute([$siteId,$leadId]);
+        $bound = (string)$query->fetchColumn();
+        $job = $uploadId = '';
+        $syncedAt = null;
+        if ($goal !== '' && $bound !== '' && $bound !== $counter) {
+            $state = 'skipped';
+            $error = 'Счётчик изменился. Заявка привязана к исходному счётчику.';
+        } elseif ($goal !== '' && $existing['version'] > 1) {
+            $previous = lead_previous_upload($siteId, $leadId, $counter, $goal);
+            if ($previous) {
+                $uploadId = $previous['upload_id'];
+                if ($previous['amount'] !== $price) {
+                    $state = 'error';
+                    $error = 'Сумма изменена после отправки. Проверьте выгрузку вручную.';
+                } elseif ($previous['state'] === 'synced') {
+                    $state = 'synced';
+                    $syncedAt = $previous['created_at'];
                 } else {
-                    $syncStatus = 'pending';
-                    $syncError = '';
+                    $state = 'pending';
+                    $job = $previous['job'];
                 }
-            } else {
-                $syncStatus = 'none';
-                $syncGoal = '';
-                $syncError = '';
             }
-        } else {
-            $syncStatus = 'none';
-            $syncGoal = '';
-            $syncError = '';
         }
+        $set .= ",ym_sync_status=?,ym_sync_goal=?,ym_sync_error=?,ym_counter_id=?,ym_job=?,
+            ym_upload_id=?,ym_synced_at=?,ym_retry_at=0,ym_attempts=0";
+        array_push($params, $state, $goal, $error, $bound !== '' ? $bound : $counter, $job, $uploadId, $syncedAt);
+    } elseif ($priceChanged && $status !== 'new') {
+        // A price correction must not create another conversion.
+        $set .= ",ym_sync_error=CASE WHEN ym_job<>'' OR ym_sync_status='synced'
+            THEN 'Сумма изменена после отправки. Проверьте выгрузку вручную.' ELSE ym_sync_error END,
+            ym_sync_status=CASE WHEN ym_job<>'' OR ym_sync_status='synced' THEN 'error' ELSE ym_sync_status END,
+            ym_job='',ym_retry_at=0";
     }
+    $stmt = db()->prepare("UPDATE leads SET {$set} WHERE site_id=? AND id=? AND revision=?");
+    $stmt->execute([...$params, $siteId, $leadId, $existing['version']]);
+    if ($stmt->rowCount() !== 1) throw new LeadConflict('Заявка уже изменена. Обновите список.');
 
-    $stmt = db()->prepare(
-        'UPDATE leads
-         SET status = :status,
-             status_updated_at = :status_updated_at,
-             price = :price,
-             comment = :comment,
-             ym_sync_status = :ym_sync_status,
-             ym_sync_goal = :ym_sync_goal,
-             ym_sync_error = :ym_sync_error,
-             ym_synced_at = :ym_synced_at,
-             ym_upload_id = :ym_upload_id
-         WHERE site_id = :site_id AND id = :id'
-    );
-    $stmt->execute([
-        ':status' => $status,
-        ':status_updated_at' => $statusUpdatedAt,
-        ':price' => $price,
-        ':comment' => $comment,
-        ':ym_sync_status' => $syncStatus,
-        ':ym_sync_goal' => $syncGoal,
-        ':ym_sync_error' => $syncError,
-        ':ym_synced_at' => $syncedAt,
-        ':ym_upload_id' => $uploadId,
-        ':site_id' => $siteId,
-        ':id' => $leadId,
-    ]);
+    return lead_by_id($siteId, $leadId);
+}
 
-    $updatedLead = lead_by_id($siteId, $leadId);
-
-    // Optional instant sync when auto-sync is enabled and a lead becomes pending.
-    if ($updatedLead && $updatedLead['ym_sync_status'] === 'pending' && $settings['ym_auto_sync']) {
+function lead_auto_sync(array $updatedLead, array $settings): array
+{
+    $siteId = $updatedLead['site_id'];
+    $leadId = $updatedLead['id'];
+    if ($updatedLead['ym_sync_status'] === 'pending' && $settings['ym_auto_sync'] && $settings['collect_attribution']) {
         $site = site_by_id($siteId);
         if ($site && lead_effective_ym_counter($site, $settings) !== '' && $settings['ym_oauth_token'] !== '') {
             try {
@@ -1620,432 +1859,6 @@ function lead_delete(string $siteId, int $leadId): bool
     return $stmt->rowCount() > 0;
 }
 
-function lead_effective_ym_counter(array $site, array $settings): string
-{
-    if ($settings['ym_counter'] !== '') {
-        return $settings['ym_counter'];
-    }
-    return (string)($site['slide_cookie']['ym_counter'] ?? '');
-}
+require_once __DIR__ . '/metrika.php';
 
-function lead_build_metrika_csv(array $leads, string $idType): string
-{
-    $header = $idType === 'YCLID'
-        ? 'Yclid,Target,DateTime,Price,Currency'
-        : 'ClientId,Target,DateTime,Price,Currency';
-    $lines = [$header];
-    foreach ($leads as $lead) {
-        $idValue = $idType === 'YCLID' ? (string)$lead['yclid'] : (string)$lead['client_id'];
-        $target = (string)($lead['ym_sync_goal'] ?: 'qualified_lead');
-        if ($idValue === '' || $target === '') {
-            continue;
-        }
-        $ts = (int)$lead['created_at'];
-        $price = ($lead['price'] !== null && (float)$lead['price'] > 0)
-            ? number_format((float)$lead['price'], 2, '.', '')
-            : '';
-        $currency = $price !== '' ? (string)($lead['currency'] ?: 'RUB') : '';
-        // Only technical IDs, goal name, timestamp and optional price are sent — never PII.
-        $lines[] = implode(',', [$idValue, $target, (string)$ts, $price, $currency]);
-    }
-    return implode("\n", $lines) . "\n";
-}
-
-function lead_metrika_api_base(): string
-{
-    $base = getenv('METRIKA_YANDEX_API_BASE') ?: 'https://api-metrika.yandex.net';
-    return rtrim($base, '/');
-}
-
-function lead_telegram_api_base(): string
-{
-    $base = getenv('METRIKA_TELEGRAM_API_BASE') ?: 'https://api.telegram.org';
-    return rtrim($base, '/');
-}
-
-function lead_upload_metrika_batch(string $counterId, string $oauthToken, string $idType, string $csv, string $comment): array
-{
-    $url = lead_metrika_api_base() . '/management/v1/counter/' . rawurlencode($counterId)
-        . '/offline_conversions/upload?client_id_type=' . rawurlencode($idType)
-        . '&comment=' . rawurlencode($comment);
-
-    $tmp = tempnam(sys_get_temp_dir(), 'cs_ym_');
-    if ($tmp === false) {
-        throw new RuntimeException('Не удалось создать временный CSV-файл');
-    }
-    file_put_contents($tmp, $csv);
-
-    try {
-        $curl = curl_init($url);
-        curl_setopt_array($curl, [
-            CURLOPT_POST => true,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_TIMEOUT => 15,
-            CURLOPT_HTTPHEADER => [
-                'Authorization: OAuth ' . $oauthToken,
-            ],
-            CURLOPT_POSTFIELDS => [
-                'file' => new CURLFile($tmp, 'text/csv', 'offline_conversions.csv'),
-            ],
-        ]);
-        $body = curl_exec($curl);
-        $curlError = curl_error($curl);
-        $status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-        curl_close($curl);
-    } finally {
-        @unlink($tmp);
-    }
-
-    if ($body === false) {
-        return ['ok' => false, 'status' => 0, 'error' => 'Ошибка сети: ' . $curlError, 'upload_id' => ''];
-    }
-
-    $decoded = json_decode($body, true);
-    if ($status >= 200 && $status < 300) {
-        $uploadId = (string)($decoded['uploading']['id'] ?? '');
-        return ['ok' => true, 'status' => $status, 'error' => '', 'upload_id' => $uploadId];
-    }
-
-    $message = (string)($decoded['message'] ?? $decoded['errors'][0]['message'] ?? ('HTTP ' . $status));
-    return ['ok' => false, 'status' => $status, 'error' => mb_substr($message, 0, 400), 'upload_id' => ''];
-}
-
-function lead_check_metrika_token(string $siteId): array
-{
-    $site = site_by_id($siteId);
-    if (!$site) {
-        throw new InvalidArgumentException('Сайт не найден');
-    }
-    $settings = lead_settings_raw($siteId);
-    $counterId = lead_effective_ym_counter($site, $settings);
-    $token = $settings['ym_oauth_token'];
-    if ($counterId === '') {
-        throw new InvalidArgumentException('Укажите и сохраните номер счётчика Яндекс.Метрики');
-    }
-    if ($token === '') {
-        throw new InvalidArgumentException('Сначала сохраните OAuth-токен Яндекс.Метрики');
-    }
-
-    $url = lead_metrika_api_base() . '/management/v1/counter/' . rawurlencode($counterId) . '?field=goals';
-    $curl = curl_init($url);
-    curl_setopt_array($curl, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 5,
-        CURLOPT_TIMEOUT => 12,
-        CURLOPT_HTTPHEADER => ['Authorization: OAuth ' . $token],
-    ]);
-    $body = curl_exec($curl);
-    $curlError = curl_error($curl);
-    $status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-    curl_close($curl);
-
-    if ($body === false) {
-        return ['ok' => false, 'error' => 'Ошибка сети: ' . $curlError];
-    }
-    $decoded = json_decode($body, true);
-    if ($status < 200 || $status >= 300 || !is_array($decoded) || !isset($decoded['counter'])) {
-        $msg = (string)($decoded['message'] ?? $decoded['errors'][0]['message'] ?? ('HTTP ' . $status));
-        return ['ok' => false, 'error' => 'Яндекс.Метрика: ' . mb_substr($msg, 0, 300)];
-    }
-
-    $counter = $decoded['counter'];
-    $goalName = $settings['ym_qualified_goal'] ?: 'qualified_lead';
-    $hasGoal = false;
-    foreach (($counter['goals'] ?? []) as $g) {
-        if (!is_array($g)) continue;
-        foreach (($g['conditions'] ?? []) as $cond) {
-            if (($cond['url'] ?? '') === $goalName) {
-                $hasGoal = true;
-                break 2;
-            }
-        }
-    }
-
-    return [
-        'ok' => true,
-        'counter_id' => (string)($counter['id'] ?? $counterId),
-        'counter_name' => (string)($counter['name'] ?? $counter['site'] ?? ''),
-        'goal_name' => $goalName,
-        'goal_found' => $hasGoal,
-    ];
-}
-
-function lead_sync_metrika(string $siteId, ?array $onlyLeadIds = null): array
-{
-    $site = site_by_id($siteId);
-    if (!$site) {
-        throw new InvalidArgumentException('Сайт не найден');
-    }
-    $settings = lead_settings_raw($siteId);
-    $counterId = lead_effective_ym_counter($site, $settings);
-    $token = $settings['ym_oauth_token'];
-
-    if ($counterId === '') {
-        throw new InvalidArgumentException('Укажите номер счётчика Яндекс.Метрики в настройках модуля заявок');
-    }
-    if ($token === '') {
-        throw new InvalidArgumentException('Укажите OAuth-токен Яндекс.Метрики в настройках модуля заявок');
-    }
-
-    $sql = "SELECT * FROM leads WHERE site_id = ? AND ym_sync_status IN ('pending', 'error')";
-    $params = [$siteId];
-    if ($onlyLeadIds !== null && $onlyLeadIds !== []) {
-        $placeholders = implode(',', array_fill(0, count($onlyLeadIds), '?'));
-        $sql .= " AND id IN ({$placeholders})";
-        foreach ($onlyLeadIds as $id) {
-            $params[] = (int)$id;
-        }
-    }
-    $sql .= ' ORDER BY created_at ASC LIMIT 500';
-    $stmt = db()->prepare($sql);
-    $stmt->execute($params);
-    $rows = array_map('lead_format_row', $stmt->fetchAll());
-
-    $byClientId = [];
-    $byYclid = [];
-    $skippedIds = [];
-
-    foreach ($rows as $lead) {
-        $goal = $lead['ym_sync_goal'];
-        if ($goal === '') {
-            if ($lead['status'] === 'qualified') {
-                $goal = $settings['ym_qualified_goal'] ?: 'qualified_lead';
-                $lead['ym_sync_goal'] = $goal;
-            } elseif ($lead['status'] === 'junk' && $settings['ym_junk_goal'] !== '') {
-                $goal = $settings['ym_junk_goal'];
-                $lead['ym_sync_goal'] = $goal;
-            } else {
-                continue;
-            }
-        }
-        if ($lead['client_id'] !== '') {
-            $byClientId[] = $lead;
-        } elseif ($lead['yclid'] !== '') {
-            $byYclid[] = $lead;
-        } else {
-            $skippedIds[] = $lead['id'];
-        }
-    }
-
-    $pdo = db();
-    if ($skippedIds) {
-        $in = implode(',', array_fill(0, count($skippedIds), '?'));
-        $pdo->prepare("UPDATE leads SET ym_sync_status = 'skipped', ym_sync_error = 'Нет ClientID и yclid' WHERE site_id = ? AND id IN ({$in})")
-            ->execute(array_merge([$siteId], $skippedIds));
-    }
-
-    $synced = 0;
-    $failed = 0;
-    $errors = [];
-    $uploads = [];
-
-    foreach ([['CLIENT_ID', $byClientId], ['YCLID', $byYclid]] as [$idType, $batch]) {
-        if (!$batch) {
-            continue;
-        }
-        $csv = lead_build_metrika_csv($batch, $idType);
-        $comment = 'ClickShot Metrika leads ' . date('Y-m-d H:i');
-        $res = lead_upload_metrika_batch($counterId, $token, $idType, $csv, $comment);
-        $ids = array_map(static fn(array $l): int => (int)$l['id'], $batch);
-        $in = implode(',', array_fill(0, count($ids), '?'));
-
-        if ($res['ok']) {
-            $synced += count($ids);
-            $uploads[] = ['type' => $idType, 'count' => count($ids), 'upload_id' => $res['upload_id']];
-            $pdo->prepare("UPDATE leads SET ym_sync_status = 'synced', ym_upload_id = ?, ym_sync_error = '', ym_synced_at = ? WHERE site_id = ? AND id IN ({$in})")
-                ->execute(array_merge([$res['upload_id'], time(), $siteId], $ids));
-        } else {
-            $failed += count($ids);
-            $errors[] = $idType . ': ' . $res['error'];
-            $pdo->prepare("UPDATE leads SET ym_sync_status = 'error', ym_sync_error = ? WHERE site_id = ? AND id IN ({$in})")
-                ->execute(array_merge([$res['error'], $siteId], $ids));
-        }
-    }
-
-    return [
-        'ok' => $failed === 0,
-        'synced' => $synced,
-        'failed' => $failed,
-        'skipped' => count($skippedIds),
-        'uploads' => $uploads,
-        'errors' => $errors,
-    ];
-}
-
-function lead_telegram_api_call(string $botToken, string $method, array $payload): array
-{
-    $url = lead_telegram_api_base() . '/bot' . rawurlencode($botToken) . '/' . $method;
-    $curl = curl_init($url);
-    curl_setopt_array($curl, [
-        CURLOPT_POST => true,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_CONNECTTIMEOUT => 5,
-        CURLOPT_TIMEOUT => 10,
-        CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-        CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-    ]);
-    $body = curl_exec($curl);
-    $curlError = curl_error($curl);
-    $status = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
-    curl_close($curl);
-
-    if ($body === false) {
-        return ['ok' => false, 'description' => 'Ошибка сети: ' . $curlError];
-    }
-    $decoded = json_decode($body, true);
-    if (!is_array($decoded)) {
-        return ['ok' => false, 'description' => 'HTTP ' . $status];
-    }
-    return $decoded;
-}
-
-function lead_telegram_message_text(array $site, array $lead): string
-{
-    $statusBadge = match ($lead['status']) {
-        'qualified' => '✅ <b>Статус: Качественная</b>',
-        'junk' => '❌ <b>Статус: Некачественная</b>',
-        default => '🆕 <b>Статус: Новая заявка</b>',
-    };
-
-    $lines = [
-        '📩 <b>Заявка #' . (int)$lead['id'] . ' — ' . e((string)$site['name']) . '</b>',
-        $statusBadge,
-        '',
-    ];
-
-    $fields = is_array($lead['fields']) ? $lead['fields'] : [];
-    if ($fields) {
-        foreach ($fields as $label => $value) {
-            $lines[] = '<b>' . e((string)$label) . ':</b> ' . e((string)$value);
-        }
-    } else {
-        if ($lead['contact_name'] !== '') $lines[] = '<b>Имя:</b> ' . e($lead['contact_name']);
-        if ($lead['contact_phone'] !== '') $lines[] = '<b>Телефон:</b> ' . e($lead['contact_phone']);
-        if ($lead['contact_email'] !== '') $lines[] = '<b>Email:</b> ' . e($lead['contact_email']);
-    }
-
-    $meta = [];
-    if ($lead['form_name'] !== '') $meta[] = 'Форма: ' . e($lead['form_name']);
-    if ($lead['page_url'] !== '') $meta[] = 'Страница: ' . e($lead['page_url']);
-    $utm = array_filter([$lead['utm_source'], $lead['utm_medium'], $lead['utm_campaign']], static fn(string $v): bool => $v !== '');
-    if ($utm) $meta[] = 'UTM: ' . e(implode(' / ', $utm));
-    if ($lead['client_id'] !== '') $meta[] = 'ClientID: <code>' . e($lead['client_id']) . '</code>';
-    if ($lead['yclid'] !== '') $meta[] = 'yclid: <code>' . e($lead['yclid']) . '</code>';
-    $techParts = array_filter([
-        $lead['visitor_ip'] ?? '',
-        $lead['browser'] ?? '',
-        $lead['os'] ?? '',
-        $lead['device'] ?? '',
-        $lead['timezone'] ?? '',
-    ], static fn(string $v): bool => $v !== '');
-    if ($techParts) $meta[] = 'Посетитель: ' . e(implode(' · ', $techParts));
-    if (($lead['risk_score'] ?? 0) >= 35 && !empty($lead['risk_flags'])) {
-        $meta[] = '⚠️ Подозрительные признаки (' . (int)$lead['risk_score'] . '/100): ' . e(implode(', ', $lead['risk_flags']));
-    }
-
-    if ($meta) {
-        $lines[] = '';
-        $lines = array_merge($lines, $meta);
-    }
-
-    if ($lead['comment'] !== '') {
-        $lines[] = '';
-        $lines[] = '💬 <b>Комментарий:</b> ' . e($lead['comment']);
-    }
-
-    if ($lead['price'] !== null && $lead['price'] > 0) {
-        $lines[] = '💰 <b>Сумма:</b> ' . number_format((float)$lead['price'], 0, '.', ' ') . ' ' . e($lead['currency']);
-    }
-
-    if ($lead['ym_sync_status'] === 'synced') {
-        $lines[] = '📊 <i>Передано в Яндекс.Метрику (' . e($lead['ym_sync_goal']) . ')</i>';
-    } elseif ($lead['ym_sync_status'] === 'pending') {
-        $lines[] = '⏳ <i>В очереди на отправку в Яндекс.Метрику</i>';
-    }
-
-    $lines[] = '';
-    $lines[] = '<i>Ответьте (Reply) на это сообщение, чтобы добавить комментарий.</i>';
-
-    return mb_substr(implode("\n", $lines), 0, 4000);
-}
-
-function lead_telegram_keyboard(array $lead, ?string $portalUrl = null): array
-{
-    $id = (int)$lead['id'];
-    $rows = [
-        [
-            [
-                'text' => $lead['status'] === 'qualified' ? '✅ Качественная ✓' : '✅ Качественная',
-                'callback_data' => 'lead:q:' . $id,
-            ],
-            [
-                'text' => $lead['status'] === 'junk' ? '❌ Некачественная ✓' : '❌ Некачественная',
-                'callback_data' => 'lead:j:' . $id,
-            ],
-        ],
-    ];
-    if ($portalUrl !== null && $portalUrl !== '') {
-        $rows[] = [
-            ['text' => 'Открыть кабинет заявок', 'url' => $portalUrl],
-        ];
-    }
-    return ['inline_keyboard' => $rows];
-}
-
-function lead_portal_url(array $settings, string $baseUrl = '', string $siteId = ''): ?string
-{
-    if (!$settings['client_access_enabled'] || $baseUrl === '') {
-        return null;
-    }
-    if ($settings['client_password_hash'] !== '' && $siteId !== '') {
-        return rtrim($baseUrl, '/') . '/leads.php?site=' . rawurlencode($siteId);
-    }
-    if ($settings['client_access_token'] === '') {
-        return null;
-    }
-    return rtrim($baseUrl, '/') . '/leads.php?token=' . rawurlencode($settings['client_access_token']);
-}
-
-function lead_notify_telegram(array $site, array $lead, string $baseUrl = ''): void
-{
-    $settings = lead_settings_raw($site['id']);
-    if (!$settings['telegram_enabled'] || $settings['telegram_bot_token'] === '' || $settings['telegram_chat_id'] === '') {
-        return;
-    }
-
-    $chats = array_values(array_filter(array_map('trim', explode(',', $settings['telegram_chat_id']))));
-    if (!$chats) {
-        return;
-    }
-
-    $text = lead_telegram_message_text($site, $lead);
-    $keyboard = lead_telegram_keyboard($lead, lead_portal_url($settings, $baseUrl, (string)$site['id']));
-
-    $savedMsg = false;
-    foreach ($chats as $chatId) {
-        $res = lead_telegram_api_call($settings['telegram_bot_token'], 'sendMessage', [
-            'chat_id' => $chatId,
-            'text' => $text,
-            'parse_mode' => 'HTML',
-            'disable_web_page_preview' => true,
-            'reply_markup' => $keyboard,
-        ]);
-        if (!$savedMsg && ($res['ok'] ?? false) === true && isset($res['result']['message_id'])) {
-            db()->prepare('UPDATE leads SET telegram_chat_id = ?, telegram_message_id = ? WHERE site_id = ? AND id = ?')
-                ->execute([$chatId, (int)$res['result']['message_id'], $site['id'], (int)$lead['id']]);
-            $savedMsg = true;
-        }
-    }
-}
-
-function lead_public_base_url(): string
-{
-    $host = (string)($_SERVER['HTTP_HOST'] ?? '');
-    if ($host === '') {
-        return '';
-    }
-    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-    return ($isHttps ? 'https' : 'http') . '://' . $host;
-}
+require_once __DIR__ . '/telegram.php';

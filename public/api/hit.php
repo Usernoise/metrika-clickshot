@@ -71,12 +71,14 @@ try {
     // pageview, goal or 15 seconds on page). The counter always sends newVisit
     // with pageviews and goals, so only {site, engaged} is a standalone ping;
     // a pageview without a path (page paths disabled) is still a pageview.
-    $engaged = $collection['visits'] && ($input['engaged'] ?? false) === true;
+    $engaged = $collection['visits'] && ($input['engaged'] ?? false) === true
+        && !preg_match('/^(cookie_consent_|slider_challenge_)/', $event);
     $unbounceSql = 'UPDATE daily_stats SET bounces = MAX(bounces - 1, 0) WHERE site_id = :site AND stat_date = :date';
+    $bounceDay = ($input['visitDay'] ?? '') === $now->modify('-1 day')->format('Y-m-d') ? $input['visitDay'] : $day;
     $isEngagementPing = ($input['engaged'] ?? false) === true && $event === ''
         && !array_key_exists('newVisit', $input) && !array_key_exists('path', $input);
     if ($isEngagementPing) {
-        if ($engaged) $pdo->prepare($unbounceSql)->execute([':site' => $siteId, ':date' => $day]);
+        if ($engaged) $pdo->prepare($unbounceSql)->execute([':site' => $siteId, ':date' => $bounceDay]);
         $pdo->commit();
         http_response_code(204);
         exit;
@@ -112,6 +114,9 @@ try {
     }
 
     $queries = [];
+    if ($engaged && ($event !== '' || !$visit)) {
+        $queries[] = [$unbounceSql, [':site' => $siteId, ':date' => $bounceDay]];
+    }
 
     if ($event !== '') {
         $queries[] = [
@@ -121,9 +126,6 @@ try {
              DO UPDATE SET events=events+1, visits=visits+excluded.visits',
             [':site' => $siteId, ':date' => $day, ':event' => $event, ':visits' => $visit]
         ];
-        if ($engaged) {
-            $queries[] = [$unbounceSql, [':site' => $siteId, ':date' => $day]];
-        }
         if ($collection['referrers']) {
             $queries[] = [
                 'INSERT INTO source_event_daily_stats(site_id, stat_date, referrer, event_name, events, visits)
@@ -135,7 +137,6 @@ try {
         }
     } elseif ($collection['pageviews'] || $collection['visits']) {
         $pageview = $collection['pageviews'] ? 1 : 0;
-        $bounceDelta = $visit === 1 ? 1 : ($engaged ? -1 : 0);
         array_push(
             $queries,
             [
@@ -143,11 +144,8 @@ try {
                  VALUES(:site,:date,:pageviews,:visits,:bounces)
                  ON CONFLICT(site_id,stat_date)
                  DO UPDATE SET pageviews=pageviews+excluded.pageviews, visits=visits+excluded.visits,
-                 bounces=MAX(bounces + :bounce_delta, 0)',
-                // PDO binds strings and SQLite orders TEXT above numbers, so the
-                // clamp for a new row is done here rather than with MAX(:x, 0).
-                [':site' => $siteId, ':date' => $day, ':pageviews' => $pageview, ':visits' => $visit,
-                    ':bounces' => max($bounceDelta, 0), ':bounce_delta' => $bounceDelta]
+                 bounces=bounces+excluded.bounces',
+                [':site' => $siteId, ':date' => $day, ':pageviews' => $pageview, ':visits' => $visit, ':bounces' => $visit]
             ],
             [
                 'INSERT INTO hourly_stats(site_id, stat_hour, pageviews, visits)

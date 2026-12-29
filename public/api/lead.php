@@ -47,13 +47,8 @@ try {
     $sourceType = ($input['source_type'] ?? 'form') === 'manual' ? 'manual' : 'form';
     $result = lead_create($siteId, $input, $sourceType);
 
-    if (!$result['duplicate'] && $result['lead']) {
-        try {
-            lead_notify_telegram($site, $result['lead'], lead_public_base_url());
-        } catch (Throwable $_) {
-            // Never fail lead capture because of external notification errors.
-        }
-    }
+    if (!empty($result['excluded'])) respond_json(200, ['ok'=>true,'captured'=>false,'excluded'=>true]);
+    lead_schedule_notification($site, $result);
 
     respond_json(201, [
         'ok' => true,
@@ -62,5 +57,6 @@ try {
         'id' => $result['lead']['id'] ?? null,
     ]);
 } catch (Throwable $e) {
+    error_log('ClickShot lead ingest: ' . $e::class);
     api_error($e);
 }

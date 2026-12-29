@@ -14,14 +14,18 @@
     const memory = new Map();
     const useMemory = () => strictPreconsent && !window.ClickShotConsent?.getState().analytics;
     const analyticsStorage = {
-      getItem: key => useMemory() ? memory.get(key) ?? null : sessionStorage.getItem(key),
-      setItem: (key, value) => useMemory() ? memory.set(key, value) : sessionStorage.setItem(key, value),
-      removeItem: key => useMemory() ? memory.delete(key) : sessionStorage.removeItem(key),
-      get length() { return useMemory() ? memory.size : sessionStorage.length; },
-      key: index => useMemory() ? [...memory.keys()][index] ?? null : sessionStorage.key(index),
+      getItem(key) {
+        if (!useMemory()) try { return sessionStorage.getItem(key); } catch (_) {}
+        return memory.get(key) ?? null;
+      },
+      setItem(key, value) {
+        memory.set(key, value);
+        if (!useMemory()) try { sessionStorage.setItem(key, value); } catch (_) {}
+      },
     };
     let configRequest;
-    const inFlightVisits = new Set();
+    let firstWrite;
+    const inFlightGoals = new Set();
     const getCollection = () => {
       if (collection) return Promise.resolve(collection);
       if (!configRequest) {
@@ -36,16 +40,17 @@
       }
       return configRequest;
     };
-    const post = async payload => {
+    const post = async (payload, confirm = false) => {
       const body = JSON.stringify(payload);
       try {
-        if (!consentEnabled && navigator.sendBeacon && navigator.sendBeacon(endpoint, new Blob([body], {type: "application/json"}))) {
+        if (!confirm && !consentEnabled && navigator.sendBeacon && navigator.sendBeacon(endpoint, new Blob([body], {type: "application/json"}))) {
           return true; // Queued by the browser; not a server delivery receipt.
         }
       } catch (_) {}
       try {
         const response = await fetch(endpoint, {method: "POST", mode: "cors", credentials: "omit",
-          referrerPolicy: "no-referrer", keepalive: true, headers: {"Content-Type": "application/json"}, body});
+          referrerPolicy: "no-referrer", keepalive: true,
+          signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined, headers: {"Content-Type": "application/json"}, body});
         return response.ok;
       } catch (_) { return false; }
     };
@@ -56,6 +61,11 @@
     const storagePrefix = `clickshot-metrika:${siteId}:`;
     // Holds the last activity time; the legacy value "1" means an open visit.
     const visitKey = `${storagePrefix}started`;
+    const visitDayKey = storagePrefix + 'day';
+    const visitDay = () => {
+      try { return new Intl.DateTimeFormat('sv-SE', {timeZone:bootstrap.timezone}).format(new Date()); }
+      catch (_) { return undefined; }
+    };
     const engagedKey = `${storagePrefix}engaged`;
     const goalPrefix = `${storagePrefix}event:`;
     const isNewVisit = key => {
@@ -68,10 +78,12 @@
     // Goal and engagement markers belong to one visit, so goal conversion and
     // bounces are counted per visit rather than per tab session.
     const resetVisitState = () => {
-      try {
-        for (let i = analyticsStorage.length - 1; i >= 0; i--) {
-          const key = analyticsStorage.key(i);
-          if (key === engagedKey || (key && key.startsWith(goalPrefix))) analyticsStorage.removeItem(key);
+      const reset = key => key === engagedKey || key?.startsWith(goalPrefix);
+      for (const key of memory.keys()) if (reset(key)) memory.delete(key);
+      if (!useMemory()) try {
+        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+          const key = sessionStorage.key(i);
+          if (reset(key)) sessionStorage.removeItem(key);
         }
       } catch (_) {}
     };
@@ -99,7 +111,8 @@
         catch (_) { return ':id'; }
         if (/[\\/%@\u0000-\u001f]/.test(part) || /\d{5,}/.test(part)
           || /^[a-f0-9]{8}-[a-f0-9-]{27}$/i.test(part)
-          || /^[A-Za-z0-9_-]{24,}$/.test(part)
+          || (/^[A-Za-z0-9_-]{24,}$/.test(part) && (/[\d_]/.test(part) || !part.includes('-')))
+          || (/^\+?[\d ().-]{10,}$/.test(part) && part.replace(/\D/g, '').length >= 10)
           || /^(?:token|reset-password|access-token|email|phone)$/i.test(parts[index-1] || '')) return ':id';
         return part;
       }).join('/').slice(0,500);
@@ -108,10 +121,10 @@
       try { const url = new URL(document.referrer); return /^https?:$/.test(url.protocol) ? url.origin + '/' : ''; }
       catch (_) { return ''; }
     };
-    const utmParams = () => {
+    const utmParams = href => {
       const utm = {};
       try {
-        const params = new URL(location.href).searchParams;
+        const params = new URL(href).searchParams;
         for (const name of ["utm_source", "utm_medium", "utm_campaign"]) {
           const value = (params.get(name) || "").trim();
           if (/^[a-zA-Z0-9_.-]{1,64}$/.test(value)) utm[name] = value;
@@ -121,29 +134,41 @@
     };
     // ClickShot aggregates, including banner goals, are independent of Yandex consent.
     const send = async (name = "") => {
+      const {pathname, href} = location;
+      if (consentEnabled) await window.ClickShotConsent?.ready;
       const settings = await getCollection();
       if (!settings) return false;
+      // A second view may only cancel a bounce after its first view was committed.
+      while (firstWrite) await firstWrite;
       const key = name ? goalPrefix + name : visitKey;
-      const newVisit = !!settings.visits && isNewVisit(key) && !inFlightVisits.has(key);
-      if (newVisit) {
-        inFlightVisits.add(key);
-        if (!name) resetVisitState();
-      }
-      const engaged = !!settings.visits && !(newVisit && !name) && claimEngagement();
+      const newVisit = !!settings.visits && isNewVisit(key) && !inFlightGoals.has(key);
+      if (newVisit && name) inFlightGoals.add(key);
+      if (newVisit && !name) resetVisitState();
+      const startedOn = !name && newVisit ? visitDay() : null;
+      const serviceGoal = /^(cookie_consent_|slider_challenge_)/.test(name);
+      const engaged = !!settings.visits && !serviceGoal && !isNewVisit(visitKey) && claimEngagement();
       const payload = {site: siteId, newVisit};
       if (name) payload.event = name;
       else {
-        if (settings.pages) payload.path = safePath(location.pathname);
-        if (settings.referrers) Object.assign(payload, utmParams());
+        if (settings.pages) payload.path = safePath(pathname);
+        if (settings.referrers) Object.assign(payload, utmParams(href));
       }
-      if (engaged) payload.engaged = true;
+      if (engaged) {
+        payload.engaged = true;
+        payload.visitDay = analyticsStorage.getItem(visitDayKey);
+      }
       if (settings.referrers) payload.referrer = safeReferrer();
-      const queued = await post(payload);
+      const starting = newVisit && !name;
+      const request = post(payload, starting);
+      if (starting) firstWrite = request;
+      const queued = await request;
+      if (starting) firstWrite = null;
       if (settings.visits && queued) {
-        try { analyticsStorage.setItem(key, name ? "1" : String(Date.now())); } catch (_) {}
+        analyticsStorage.setItem(key, name ? "1" : String(Date.now()));
+        if (startedOn) analyticsStorage.setItem(visitDayKey, startedOn);
       }
       if (engaged) settleEngagement(queued);
-      if (newVisit) inFlightVisits.delete(key);
+      if (newVisit && name) inFlightGoals.delete(key);
       return queued;
     };
     let counterStarted = false;
@@ -157,8 +182,15 @@
       return send(name).catch(() => false);
     };
     if (consentEnabled) window.addEventListener('clickshot:consent', event => {
-      if (event.detail.analytics) return;
-      memory.clear();
+      if (event.detail.analytics) {
+        if (memory.has(visitKey)) {
+          const saved = [...memory];
+          resetVisitState();
+          for (const [key, value] of saved) analyticsStorage.setItem(key, value);
+        }
+        return;
+      }
+      if (!['denied','withdrawn'].includes(event.detail.decision)) return;
       try {
         Object.keys(sessionStorage).filter(key => key.startsWith(storagePrefix)).forEach(key => sessionStorage.removeItem(key));
       } catch (_) {}
@@ -176,7 +208,10 @@
           return;
         }
         // A ping without newVisit is the server's signal for engagement only.
-        if (claimEngagement()) settleEngagement(await post({site: siteId, engaged: true}));
+        if (firstWrite) await firstWrite;
+        if (!isNewVisit(visitKey) && claimEngagement()) {
+          settleEngagement(await post({site: siteId, engaged: true, visitDay: analyticsStorage.getItem(visitDayKey)}));
+        }
       }, ENGAGED_AFTER_MS);
     };
 
@@ -196,8 +231,7 @@
       trackPageview();
       (window.__clickShotPendingGoals || []).splice(0, 100).forEach(name => window.ClickShotMetrika.goal(name));
     };
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, {once: true});
-    else start();
+    start();
     try {
       for (const method of ["pushState", "replaceState"]) {
         const original = history[method];

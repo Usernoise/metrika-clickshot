@@ -8,9 +8,15 @@ if (PHP_SAPI !== 'cli') {
 
 try {
     $command = $argv[1] ?? '';
-    if ($command === 'sync-metrika') {
+    if (in_array($command, ['sync-metrika','retry-telegram'], true)) {
         $onlySite = clean_site_id($argv[2] ?? '');
-        $sites = $onlySite !== '' ? array_filter([site_by_id($onlySite)]) : all_sites();
+        if (isset($argv[2])) {
+            $selected = $onlySite !== '' ? site_by_id($onlySite) : null;
+            if (!$selected || isset($argv[3])) throw new InvalidArgumentException('Укажите один действующий ID сайта');
+            $sites = [$selected];
+        } else {
+            $sites = all_sites();
+        }
         $totalSynced = 0;
         $totalFailed = 0;
         foreach ($sites as $siteRow) {
@@ -20,7 +26,11 @@ try {
                 continue;
             }
             $settings = lead_settings_raw($siteId);
-            if (!$settings['enabled']) {
+            if ($command === 'retry-telegram') {
+                if (lead_telegram_chats($settings)) lead_telegram_retries($site);
+                continue;
+            }
+            if (!$settings['enabled'] || !$settings['collect_attribution']) {
                 continue;
             }
             if (lead_effective_ym_counter($site, $settings) === '' || $settings['ym_oauth_token'] === '') {
@@ -29,12 +39,13 @@ try {
             $res = lead_sync_metrika($siteId);
             $totalSynced += (int)$res['synced'];
             $totalFailed += (int)$res['failed'];
-            if ($res['synced'] > 0 || $res['failed'] > 0) {
+            if ($res['synced'] > 0 || $res['failed'] > 0 || $res['processing'] > 0 || $res['errors']) {
                 echo sprintf(
-                    "[%s] synced=%d failed=%d skipped=%d%s\n",
+                    "[%s] synced=%d failed=%d processing=%d skipped=%d%s\n",
                     $siteId,
                     $res['synced'],
                     $res['failed'],
+                    $res['processing'],
                     $res['skipped'],
                     $res['errors'] ? ' errors=' . implode('; ', $res['errors']) : ''
                 );
@@ -44,7 +55,7 @@ try {
         exit($totalFailed > 0 ? 2 : 0);
     }
 
-    throw new RuntimeException('Usage: php bin/leads.php sync-metrika [SITE_ID]');
+    throw new RuntimeException('Usage: php bin/leads.php sync-metrika|retry-telegram [SITE_ID]');
 } catch (Throwable $error) {
     fwrite(STDERR, $error->getMessage() . PHP_EOL);
     exit(1);

@@ -12,17 +12,19 @@
     const manageMetrika = CONFIG.BLOCK_METRIKA !== false;
     const challengeKey = CONFIG.STORAGE_KEY + ':challenge:' + (CONFIG.DOCUMENT?.version || 1) + ':' + (cookieEnabled ? 'refusal' : 'only');
     const CHALLENGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-    let challengePassed = false;
+    let challengeExpiresAt = 0;
+    const challengePassed = () => challengeExpiresAt > Date.now();
     try {
         const expiresAt = Number(localStorage.getItem(challengeKey));
         const now = Date.now();
-        challengePassed = Number.isFinite(expiresAt) && expiresAt > now && expiresAt <= now + CHALLENGE_TTL_MS;
+        if (Number.isFinite(expiresAt) && expiresAt > now && expiresAt <= now + CHALLENGE_TTL_MS) challengeExpiresAt = expiresAt;
     } catch (_) {}
-    function needsChallenge() { return !challengePassed && (!cookieEnabled || (CONFIG.REJECT_ACTION === 'slider' && current(choice) && choice.decision !== 'granted')); }
+    function needsChallenge() { return !challengePassed() && (!cookieEnabled || (CONFIG.REJECT_ACTION === 'slider' && current(choice) && choice.decision !== 'granted')); }
     const endpoint = CONFIG.SITE_ID && script && script.src
         ? new URL('/api/consent.php?site=' + encodeURIComponent(CONFIG.SITE_ID), script.src).href : '';
     const PREFIX = 'cc-' + Date.now() + '-';
     const INSET = 5, TRACK_HEIGHT = 60, KNOB_SIZE = 50, ACCEPT_RATIO = 0.9;
+    let leadKey = '';
     let choice = null, verified = false, sequence = 0, activeBanner = null, settingsLink = null;
     let sdkStarted = false, expiryTimer = null, pendingRequest = false;
     const domReady = document.readyState === 'loading'
@@ -158,6 +160,7 @@
                 await request('withdrawn', data.choice.receipt).catch(() => {});
                 return false;
             }
+            leadKey = data.lead_key || '';
             verified = true;
             store(data.choice);
             startAnalytics();
@@ -175,7 +178,7 @@
             hash:CONFIG.DOCUMENT?.hash, created_at:Date.now(), expires_at:Date.now() + (CONFIG.DOCUMENT?.days || 180) * 86400000,
             pending_receipt:receipt, pending:true});
         trackGoal(action === 'withdrawn' ? 'cookie_consent_withdrawn' : 'cookie_consent_denied');
-        if (CONFIG.REJECT_ACTION === 'slider' && !challengePassed) showChallenge();
+        if (CONFIG.REJECT_ACTION === 'slider' && !challengePassed()) showChallenge();
         else closeBanner();
         try {
             const data = await request(action, receipt);
@@ -201,7 +204,7 @@
         const turn = sequence;
         if (!cookieEnabled) {
             await domReady;
-            if (checkActivation() && !challengePassed) start(true);
+            if (checkActivation() && !challengePassed()) start(true);
             return;
         }
         choice = readChoice();
@@ -217,7 +220,7 @@
         } else if (choice?.decision === 'granted' && current(choice)) {
             try {
                 const data = await request('verify', choice.receipt || '');
-                if (turn === sequence && data.valid) { verified = true; startAnalytics(); }
+                if (turn === sequence && data.valid) { leadKey = data.lead_key || ''; verified = true; startAnalytics(); }
             } catch (_) {}
         }
         if (turn !== sequence) return;
@@ -766,8 +769,8 @@
             trackText.textContent = 'Сохраняем выбор…';
             try {
                 if (elements.challenge) {
-                    challengePassed = true;
-                    try { localStorage.setItem(challengeKey, String(Date.now() + CHALLENGE_TTL_MS)); } catch (_) {}
+                    challengeExpiresAt = Date.now() + CHALLENGE_TTL_MS;
+                    try { localStorage.setItem(challengeKey, String(challengeExpiresAt)); } catch (_) {}
                 } else if (!await grant(method)) return;
                 if (elements.closing) return;
                 accepted = true;
@@ -1051,7 +1054,11 @@
     window.ClickShotConsent = {
         open: () => domReady.then(start),
         withdraw: () => cookieEnabled ? reject() : Promise.resolve(),
-        getState: () => ({decision:choice?.decision || 'unknown', analytics:!!allowed()})
+        getState: () => ({
+            decision:choice?.decision || 'unknown', analytics:!!allowed(),
+            challengePassed: challengePassed() ? true : (challengeExpiresAt || activeBanner?.challenge ? false : null),
+            leadKey: allowed() ? leadKey : ''
+        })
     };
     domReady.then(() => {
         const style = document.createElement('style');
@@ -1079,5 +1086,5 @@
     window.addEventListener('pageshow', event => {
         if (event.persisted) { ++sequence; restore(); }
     });
-    restore();
+    window.ClickShotConsent.ready = restore();
 })();

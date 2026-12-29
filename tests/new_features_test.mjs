@@ -137,7 +137,7 @@ try {
       get length() { return storage.size; },
       key: i => [...storage.keys()][i] ?? null
     },
-    fetch: () => Promise.resolve({ok: true}),
+    fetch: (url,opts) => { beacons.push(new Blob([opts.body])); return Promise.resolve({ok: true}); },
     setTimeout: (fn, ms) => {},
     clearTimeout: () => {},
     Date
@@ -188,6 +188,33 @@ try {
   const goalAgainPayload = JSON.parse(await beacons[goalAgain].text());
   assert.equal(goalAgainPayload.newVisit, true, 'Goal must count once in the new visit');
 
+  // A delayed first view must precede the engagement correction, even with early redirects.
+  const order=[];
+  let commit;
+  const waitFirst=new Promise(resolve=>commit=resolve);
+  const early={...context,document:{...context.document,readyState:'loading'},
+    sessionStorage:{getItem:()=>null,setItem:()=>{},length:0},
+    history:{pushState(){}},location:{pathname:'/start',href:'https://feat.example/start?utm_source=ad'},
+    navigator:{},window:{...context.window,__clickShotBootstrap:{site:'feat_site',collection:{visits:true,pages:true,referrers:true}}},
+    fetch:async (url,opts)=>{order.push(JSON.parse(opts.body));if(order.length===1)await waitFirst;return {ok:true}}};
+  const marks=new Map();
+  early.sessionStorage.getItem=k=>marks.get(k);
+  early.sessionStorage.setItem=(k,v)=>marks.set(k,v);
+  vm.runInNewContext(counterCode,early);
+  for (const path of ['/one','/two']){
+    early.location.pathname=path;
+    early.location.href='https://feat.example'+path;
+    early.history.pushState({},'',path);
+  }
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(order.map(e=>e.path),['/start']);
+  commit();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(order.map(e=>e.path),['/start','/one','/two']);
+  assert.equal(order[0].utm_source,'ad');
+  assert.equal(order.filter(e=>e.engaged).length,1);
+  assert.equal(order.filter(e=>e.newVisit).length,1);
+
   // 8. With page paths disabled, a non-first pageview is still a pageview,
   // not an engagement ping.
   const settingsRes = await request('/api/sites.php', 'PUT', {
@@ -220,6 +247,30 @@ try {
   stats = await request('/api/stats.php?site=fresh_site', 'GET', undefined, {Authorization: auth});
   assert.equal(stats.data.totals.pageviews, 2);
   assert.equal(stats.data.totals.bounces, 0, 'Bounces must never be negative');
+
+  const names = Array.from({length:101},(_,i)=>'src'+i+'.test');
+  execFileSync('php',['-r', `require "lib.php";$p=db();$p->beginTransaction();
+    $s=$p->prepare("INSERT INTO referrer_daily_stats VALUES ('fresh_site',?,?,1,1)");
+    foreach(range(0,51) as $i)$s->execute([date("Y-m-d"),"src".$i.".test"]);
+    $p->prepare("INSERT INTO daily_stats VALUES ('fresh_site',?,1,1,1)")->execute([date('Y-m-d',strtotime('-1 day'))]);$p->commit();`],{env,cwd:root});
+  const bySources=n=>request('/api/stats.php?site=fresh_site&sources='+names.slice(0,n).join(','),'GET',undefined,{Authorization:auth});
+  const selected=await bySources(51);
+  assert.equal(selected.data.totals.visits,51);
+  assert.equal(selected.data.previous.visits,null);
+  assert.equal((await bySources(101)).status,400);
+  await request('/api/sites.php','PUT',{id:'fresh_site',collection:{referrers:false}},{Authorization:auth,Origin:base});
+  const unfiltered=await request('/api/stats.php?site=fresh_site','GET',undefined,{Authorization:auth});
+  assert.deepEqual((await bySources(1)).data.totals,unfiltered.data.totals,'Disabled source breakdown must not filter totals');
+  const twoDays=()=>request('/api/stats.php?site=fresh_site&days=2','GET',undefined,{Authorization:auth});
+  const freshHit=data=>request('/api/hit.php','POST',{site:'fresh_site',...data},{Origin:'https://fresh.example'});
+  await freshHit({path:'/',newVisit:true});
+  await freshHit({event:'cookie_consent_shown',newVisit:true,engaged:true});
+  const days=(await twoDays()).data;
+  assert.equal(days.totals.bounces,2);
+  await freshHit({engaged:true,visitDay:days.from});
+  const today=(await request('/api/stats.php?site=fresh_site&days=1','GET',undefined,{Authorization:auth})).data;
+  assert.equal(today.totals.bounces,1);
+  assert.equal(today.previous.bounces,0);
 
   console.log('PASS All new analytics features verified successfully!');
 } finally {

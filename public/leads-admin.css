@@ -1438,3 +1438,33 @@
   .ld-table tr { padding: 12px 14px; border-bottom: 1px solid var(--ld-border); }
   .ld-table td { padding: 6px 0; border-bottom: 0; }
 }
+
+.ld-exclude {
+  display: block;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  font: 500 12px/1.4 var(--font);
+  color: var(--ld-info);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ld-exclusions, .ld-exclusions .ld-settings-body { min-width: 0; }
+.ld-exclusions select, .ld-exclusions .ld-search {
+  min-width: 0;
+  max-width: 100%;
+  height: 36px;
+  border: 1px solid var(--ld-border);
+  border-radius: var(--ld-radius-sm);
+  padding: 0 10px;
+  background: var(--ld-surface);
+  color: var(--ink);
+  font: 400 13px var(--font);
+}
+.ld-exclusions .ld-search { flex: 1 1 220px; }
+.ld-exclusions .ld-btn-row { gap: 10px; font: 400 13px/1.5 var(--font); }
+.ld-exclusions [data-rules] > div { justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--ld-border); }
+.ld-exclusions [data-rules] span { min-width: 0; overflow-wrap: anywhere; }
+.ld-exclusions [data-suggestions] button { height: auto; max-width: 100%; padding: 8px; white-space: normal; overflow-wrap: anywhere; }
+.ld-exclusions [data-suggestions]:empty, .ld-exclusions [data-rules]:empty, .ld-exclusions [role=status]:empty { display: none; }

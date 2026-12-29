@@ -21,7 +21,17 @@
 
   let cachedClientId = "";
   let cachedGpu = null;
-  const pageLoadedAt = Date.now();
+  const consent = () => window.ClickShotConsent?.getState() || {};
+  const permitted = () => !cfg.consent_required || (consent().analytics && !!consent().leadKey);
+  const attribution = () => cfg.collect_attribution && permitted();
+  const telemetry = () => cfg.collect_telemetry && permitted();
+  const pageUrl = value => {
+    try {
+      const url = new URL(value, location.href);
+      return /^https?:$/.test(url.protocol) ? (url.origin + url.pathname).slice(0, 2048) : '';
+    } catch (_) { return ''; }
+  };
+  let pageLoadedAt = Date.now();
   const recentFingerprints = new Map();
   const pendingSnapshots = new WeakMap();
 
@@ -37,16 +47,16 @@
 
   const initSession = () => {
     const now = Date.now();
-    let sess = { startedAt: now, pages: 1, landingUrl: String(location.href || "").slice(0, 2048), lastUrl: String(location.href || "") };
+    let sess = { startedAt: now, pages: 1, landingUrl: pageUrl(location.href), lastUrl: pageUrl(location.href) };
     try {
       const raw = sessionStorage.getItem(SESSION_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && Number(parsed.startedAt) > 0) {
           sess = parsed;
-          if (sess.lastUrl !== location.href) {
+          if (sess.lastUrl !== pageUrl(location.href)) {
             sess.pages = Math.min(999, (Number(sess.pages) || 1) + 1);
-            sess.lastUrl = String(location.href || "");
+            sess.lastUrl = pageUrl(location.href);
           }
         }
       }
@@ -54,7 +64,7 @@
     } catch (_) {}
     return sess;
   };
-  let sessionMeta = initSession();
+  let sessionMeta = null;
 
   const readWebGLInfo = () => {
     if (cachedGpu !== null) return cachedGpu;
@@ -89,17 +99,6 @@
     const nav = typeof navigator !== "undefined" ? navigator : {};
     const scr = typeof screen !== "undefined" ? screen : {};
     const conn = nav.connection || nav.mozConnection || nav.webkitConnection || null;
-    let slidePassed = null;
-    try {
-      if (window.ClickShotConsent && typeof window.ClickShotConsent.getState === "function") {
-        const st = window.ClickShotConsent.getState();
-        slidePassed = !!(st && (st.analytics || st.decided));
-      } else if (typeof localStorage !== "undefined") {
-        const scRaw = localStorage.getItem(`clickshot:cookie-choice:${siteId}`);
-        if (scRaw) slidePassed = true;
-      }
-    } catch (_) {}
-
     const out = {
       language: String(nav.language || ""),
       languages: Array.isArray(nav.languages) ? nav.languages.slice(0, 8).map(String) : [],
@@ -133,7 +132,6 @@
       max_scroll_pct: behavior.maxScrollPct,
       key_strokes: behavior.keyStrokes,
       touch_events: behavior.touchEvents,
-      slide_cookie_passed: slidePassed,
     };
     return out;
   };
@@ -141,6 +139,7 @@
   // Lightweight passive behavioral listeners for anti-fraud signals.
   try {
     document.addEventListener("mousemove", () => {
+      if (!sessionMeta || !telemetry()) return;
       const now = Date.now();
       if (now - behavior.lastMouseTs >= 100) {
         behavior.lastMouseTs = now;
@@ -148,12 +147,15 @@
       }
     }, { passive: true });
     document.addEventListener("touchstart", () => {
+      if (!sessionMeta || !telemetry()) return;
       behavior.touchEvents++;
     }, { passive: true });
     document.addEventListener("keydown", () => {
+      if (!sessionMeta || !telemetry()) return;
       behavior.keyStrokes++;
     }, { passive: true });
     window.addEventListener("scroll", () => {
+      if (!sessionMeta || !telemetry()) return;
       const now = Date.now();
       if (now - behavior.lastScrollTs < 200) return;
       behavior.lastScrollTs = now;
@@ -216,7 +218,6 @@
       const yclid = (params.get("yclid") || "").trim();
       if (/^[A-Za-z0-9_.:-]{1,128}$/.test(yclid)) {
         writeStored(YCLID_KEY, yclid);
-        writeCookie("clickshot_yclid", yclid, 90);
       }
       const utm = {};
       let hasUtm = false;
@@ -238,7 +239,7 @@
     } catch (_) {}
     const fromStore = readStored(YCLID_KEY);
     if (typeof fromStore === "string" && fromStore) return fromStore;
-    const ymYclid = readCookie("_ym_yclid") || readCookie("clickshot_yclid");
+    const ymYclid = readCookie("_ym_yclid");
     return /^[A-Za-z0-9_.:-]{1,128}$/.test(ymYclid) ? ymYclid : "";
   };
 
@@ -261,6 +262,7 @@
   };
 
   const refreshClientId = () => {
+    if (!attribution()) return "";
     const cookieCid = readCookie("_ym_uid");
     if (cookieCid && /^[0-9A-Za-z_.-]{4,128}$/.test(cookieCid)) {
       cachedClientId = cookieCid;
@@ -269,7 +271,7 @@
     if (counterId > 0 && typeof window.ym === "function") {
       try {
         window.ym(counterId, "getClientID", cid => {
-          if (cid && /^[0-9A-Za-z_.-]{4,128}$/.test(String(cid))) {
+          if (attribution() && cid && /^[0-9A-Za-z_.-]{4,128}$/.test(String(cid))) {
             cachedClientId = String(cid);
           }
         });
@@ -298,7 +300,9 @@
     return false;
   };
 
-  const SENSITIVE_NAME = /(?:passw|pwd|cvv|cvc|card_?num|cc[_-]|csrf|_token|nonce|recaptcha|hcaptcha|turnstile|_wpcf7|tildaspec|wpforms\[token\]|elementor_form_id|form_build_id|form_token)/i;
+  const allowedFields = new Set(cfg.allowed_fields || []);
+  const payment = /card|карт[аы]|(?:^|\W)pan(?:$|\W)|(?:^|[\s_-])cc[_-]|cvv|cvc/i;
+  const SENSITIVE_NAME = /(?:passw|парол|pwd|one.time.code|otp|csrf|token|nonce|recaptcha|hcaptcha|turnstile|_wpcf7|tildaspec|wpforms\[token\]|elementor_form_id|form_build_id|form_token)/i;
   const TECHNICAL_HIDDEN_ALLOWED = /(?:form_?name|subject|title|product|service|tarif|tariff|plan|price|course|utm_)/i;
 
   const fieldLabel = (el, form) => {
@@ -340,7 +344,7 @@
     if (hiddenName && hiddenName.value.trim()) return hiddenName.value.trim().slice(0, 200);
     const heading = form.querySelector("h1,h2,h3,h4,legend");
     if (heading && heading.textContent.trim()) return heading.textContent.trim().replace(/\s+/g, " ").slice(0, 200);
-    if (form.id) return `#${form.id}`.slice(0, 200);
+    if (typeof form.id === 'string' && form.id) return `#${form.id}`.slice(0, 200);
     return "";
   };
 
@@ -357,7 +361,7 @@
       if (["submit", "button", "reset", "image", "file", "password"].includes(type)) continue;
 
       const rawName = (el.name || el.id || "").trim();
-      if (rawName && SENSITIVE_NAME.test(rawName)) continue;
+      if (SENSITIVE_NAME.test([rawName, el.id, el.getAttribute('autocomplete')].join(' '))) continue;
 
       if (type === "hidden") {
         if (!rawName || !TECHNICAL_HIDDEN_ALLOWED.test(rawName)) continue;
@@ -383,7 +387,9 @@
       }
 
       if (!value) continue;
-      const label = (fieldLabel(el, form) || rawName || "Поле").slice(0, 120);
+      const caption = fieldLabel(el, form).slice(0, 120);
+      if (SENSITIVE_NAME.test(caption)) continue;
+      const label = allowedFields.has(caption.toLowerCase()) ? caption : rawName;
       if (Object.prototype.hasOwnProperty.call(fields, label)) {
         if (Array.isArray(fields[label])) fields[label].push(value);
         else fields[label] = [fields[label], value];
@@ -394,27 +400,42 @@
     return fields;
   };
 
+  const identity = form => ({
+    formId: (form.getAttribute('data-clickshot-form') || form.getAttribute('id') || form.getAttribute('data-form-id') || '').trim().slice(0, 128),
+    formClasses: String(form.className || '').trim().replace(/\s+/g, ' ').slice(0, 512),
+    formName: detectFormName(form),
+    pageUrl: pageUrl(location.href),
+  });
+
+  const excluded = meta => {
+    if (!cfg.exclusions?.length) return false;
+    let path = '';
+    try { path = decodeURIComponent(new URL(meta.pageUrl, location.href).pathname); } catch (_) {}
+    return cfg.exclusions.some(({kind, value}) => {
+      if (kind === 'class') return meta.formClasses.split(/\s+/).includes(value);
+      if (kind === 'id') return meta.formId === value || (!meta.formId && meta.formName === '#' + value);
+      if (kind === 'name') return meta.formName === value;
+      return kind === 'path' && value === path;
+    });
+  };
+
+  const accountForm = form => {
+    if (form.querySelector('input[type="password"],[autocomplete~="current-password"],[autocomplete~="new-password"],[autocomplete~="one-time-code"],[autocomplete~="username"]')) return true;
+    const markers = [form.id, form.className, form.getAttribute('name'), form.getAttribute('action'), form.getAttribute('aria-label')].join(' ');
+    if (/(?:^|[\s_./-])(?:auth|sign[-_]?in|log[-_]?in|forgot[-_]?password|reset[-_]?password|recover[-_]?password)(?:$|[\s_./?#-])/i.test(markers)) return true;
+    const submit = form.querySelector('button[type="submit"],button:not([type]),input[type="submit"]');
+    return /^(?:войти|вход|восстановить пароль|получить код входа|sign in|log in)(?:\s|$)/i.test((submit?.textContent || submit?.value || '').trim());
+  };
+
   const isLeadForm = form => {
     if (!form || form.tagName !== "FORM") return false;
-    if (form.querySelector('input[type="password"]')) return false;
-    if (matchesList(form, cfg.ignore_selectors)) return false;
-    if (matchesList(form, cfg.capture_selectors)) return true;
-
-    const role = (form.getAttribute("role") || "").toLowerCase();
-    const idClass = `${form.id || ""} ${typeof form.className === "string" ? form.className : ""}`.toLowerCase();
-    const hasContactInput = !!form.querySelector('input[type="tel"], input[type="email"], input[name*="phone" i], input[name*="tel" i], input[name*="mail" i], input[name*="name" i], textarea');
-
-    if (role === "search" || form.querySelector('input[type="search"]')) {
-      return hasContactInput;
-    }
-    if (/(?:\bsearch\b|search-form|filter-form|\blogin\b|\bsignin\b|\bauth\b)/.test(idClass) && !hasContactInput) {
-      return false;
-    }
-    const method = (form.getAttribute("method") || "get").toLowerCase();
-    if (method === "get" && !hasContactInput && !form.action) {
-      return false;
-    }
-    return true;
+    if (accountForm(form) || form.closest?.('[data-clickshot-ignore]') || matchesList(form, cfg.ignore_selectors)) return false;
+    if (excluded(identity(form))) return false;
+    const elements = Array.from(form.elements || []);
+    if (elements.some(el => payment.test([el.name, el.id, el.getAttribute('autocomplete'), fieldLabel(el, form)].join(' ')))) return false;
+    if (cfg.capture_selectors) return matchesList(form, cfg.capture_selectors);
+    if (form.getAttribute('role') === 'search' || form.querySelector('input[type="search"]')) return false;
+    return elements.some(el => ['tel','email'].includes(el.type) || /phone|tel|mail|телефон|почта/i.test(el.name));
   };
 
   const shouldSendFingerprint = fp => {
@@ -431,11 +452,6 @@
   const transmitLead = payload => {
     const body = JSON.stringify(payload);
     try {
-      if (navigator.sendBeacon && navigator.sendBeacon(endpoint, new Blob([body], { type: "application/json" }))) {
-        return Promise.resolve(true);
-      }
-    } catch (_) {}
-    try {
       return fetch(endpoint, {
         method: "POST",
         mode: "cors",
@@ -444,7 +460,7 @@
         keepalive: true,
         headers: { "Content-Type": "application/json" },
         body,
-      }).then(r => r.ok).catch(() => false);
+      }).then(async r => r.ok && (await r.json()).captured === true).catch(() => false);
     } catch (_) {
       return Promise.resolve(false);
     }
@@ -455,75 +471,68 @@
       return Promise.resolve(false);
     }
     const formName = String(meta.formName || meta.form_name || "").trim().slice(0, 200);
-    const pageUrl = String(meta.pageUrl || meta.page_url || location.href).slice(0, 2048);
-    const fp = `${formName}|${JSON.stringify(fields)}`;
+    const formId = String(meta.formId || meta.form_id || '').trim().slice(0,128);
+    const formClasses = String(meta.formClasses || meta.form_classes || '').trim().slice(0,512);
+    const url = pageUrl(meta.pageUrl || meta.page_url || location.href);
+    if (excluded({formId,formClasses,formName,pageUrl:url})) return Promise.resolve(false);
+    const entries = Object.entries(fields);
+    if (entries.some(([key]) => payment.test(key))) return Promise.resolve(false);
+    const cleaned = entries.filter(([key, value]) => allowedFields.has(key.trim().toLowerCase())
+      && !SENSITIVE_NAME.test(key) && !/(?:\d[ -]?){13,19}/.test(String(value)));
+    if (!cleaned.length) return Promise.resolve(false);
+    const fp = JSON.stringify([formId || url, formName, meta.submissionId, cleaned]);
     if (!shouldSendFingerprint(fp)) return Promise.resolve(false);
 
+    const state = consent();
     const payload = {
       site: siteId,
       source_type: meta.sourceType || "form",
       form_name: formName,
-      page_url: pageUrl,
-      referrer: document.referrer ? String(document.referrer).slice(0, 1024) : "",
-      client_id: getClientId(),
-      yclid: getYclid(),
-      fields,
-      visitor: collectVisitorTelemetry(),
-      ...getUtm(),
+      form_id: formId,
+      form_classes: formClasses,
+      submission_id: meta.submissionId || '',
+      page_url: url,
+      fields: Object.fromEntries(cleaned),
+      challenge_passed: state.challengePassed ?? null,
     };
-    return transmitLead(payload);
+    if (attribution() || telemetry()) payload.lead_key = state.leadKey || "";
+    if (attribution()) {
+      Object.assign(payload, getUtm(), { client_id: getClientId(), yclid: getYclid() });
+      try { payload.referrer = new URL(document.referrer).origin + '/'; } catch (_) {}
+    }
+    if (telemetry() && sessionMeta) payload.visitor = collectVisitorTelemetry();
+    return transmitLead(payload).then(ok => {
+      if (!ok) recentFingerprints.delete(fp);
+      return ok;
+    });
   };
 
   const sendFromForm = (form, snapshot = null) => {
     if (!form || !isLeadForm(form)) return false;
+    pendingSnapshots.delete(form);
     const fields = snapshot && Object.keys(snapshot.fields || {}).length ? snapshot.fields : extractFormFields(form);
     if (!Object.keys(fields).length) return false;
-    const formName = (snapshot && snapshot.formName) || detectFormName(form);
-    sendLead(fields, { formName, sourceType: "form" });
+    sendLead(fields, { ...(snapshot?.meta || identity(form)), sourceType: "form" });
     return true;
   };
 
-  // Capture form values before AJAX handlers can reset inputs.
+  // Snapshot before the CMS can reset inputs. A native form fires formdata after submit completes.
   document.addEventListener("submit", event => {
     const form = event.target;
+    pendingSnapshots.delete(form);
     if (!isLeadForm(form)) return;
-    pendingSnapshots.set(form, {
-      fields: extractFormFields(form),
-      formName: detectFormName(form),
-      ts: Date.now(),
-    });
+    const snapshot = {fields: extractFormFields(form), meta: identity(form), event};
+    pendingSnapshots.set(form, snapshot);
+    if (typeof FormDataEvent === 'undefined') setTimeout(() => sendNative(form), 0);
   }, true);
 
-  document.addEventListener("submit", event => {
-    const form = event.target;
-    if (!isLeadForm(form)) return;
-    if (typeof form.checkValidity === "function" && !form.checkValidity()) return;
-
-    const snapshot = pendingSnapshots.get(form) || {
-      fields: extractFormFields(form),
-      formName: detectFormName(form),
-      ts: Date.now(),
-    };
-    if (!Object.keys(snapshot.fields).length) return;
-
-    // Native CMS adapters fire dedicated success events; let them confirm delivery first.
-    const isCf7 = form.classList && form.classList.contains("wpcf7-form");
-    const isTilda = form.classList && form.classList.contains("t-form");
-    if (isCf7 || isTilda) return;
-
-    if (!event.defaultPrevented) {
-      sendFromForm(form, snapshot);
-      return;
-    }
-
-    // AJAX form: wait briefly so client-side validators can mark invalid fields before sending.
-    setTimeout(() => {
-      if (form.querySelector('[aria-invalid="true"], .is-invalid, .wpcf7-not-valid, .t-input-error:not(:empty)')) {
-        return;
-      }
-      sendFromForm(form, snapshot);
-    }, 180);
-  }, false);
+  function sendNative(form) {
+    const snapshot = pendingSnapshots.get(form);
+    if (!snapshot || snapshot.event.defaultPrevented || snapshot.event.eventPhase) return;
+    if (['wpcf7-form','t-form','elementor-form'].some(name => form.classList?.contains(name))) return;
+    sendFromForm(form, snapshot);
+  }
+  document.addEventListener('formdata', event => sendNative(event.target), true);
 
   // CMS-specific confirmed success hooks (Tilda, Contact Form 7, Elementor).
   document.addEventListener("wpcf7mailsent", event => {
@@ -536,15 +545,43 @@
     if (form) sendFromForm(form, pendingSnapshots.get(form));
   });
 
-  document.addEventListener("submit_success", event => {
-    const form = event.target && event.target.tagName === "FORM" ? event.target : null;
-    if (form) sendFromForm(form, pendingSnapshots.get(form));
-  });
+  const confirmed = event => {
+    const form = event.target;
+    if (form?.tagName === 'FORM') sendFromForm(form, pendingSnapshots.get(form));
+  };
+  document.addEventListener('submit_success', confirmed);
+  const bindElementor = () => {
+    if (window.jQuery?.fn?.on) window.jQuery(document).on('submit_success', 'form.elementor-form', confirmed);
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindElementor, {once:true});
+  else bindElementor();
 
-  captureAttribution();
-  refreshClientId();
-  setTimeout(refreshClientId, 1500);
-  setTimeout(refreshClientId, 4000);
+  function applyPermissions() {
+    if (telemetry()) {
+      if (!sessionMeta) {
+        pageLoadedAt = Date.now();
+        sessionMeta = initSession();
+      }
+    } else {
+      sessionMeta = null;
+      cachedGpu = null;
+      for (const key of Object.keys(behavior)) behavior[key] = 0;
+      try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
+    }
+    if (attribution()) {
+      captureAttribution();
+      refreshClientId();
+      setTimeout(refreshClientId, 1500);
+      setTimeout(refreshClientId, 4000);
+    } else {
+      cachedClientId = '';
+      for (const key of [YCLID_KEY, UTM_KEY]) try { localStorage.removeItem(key); } catch (_) {}
+      if (['denied','withdrawn'].includes(consent().decision)) writeCookie('clickshot_yclid', '', -1);
+    }
+  }
+  window.addEventListener('clickshot:consent', applyPermissions);
+  if (!cfg.consent_required) applyPermissions();
+  else window.ClickShotConsent?.ready?.then(applyPermissions);
 
   // Manual API for custom non-<form> widgets / SPA flows.
   window.ClickShotMetrika = window.ClickShotMetrika || {};

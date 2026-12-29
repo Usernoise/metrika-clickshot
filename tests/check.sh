@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for source in lib.php consent.php leads.php config.php installation.php bin/*.php public/*.php public/api/*.php tests/*.php; do
+for source in lib.php consent.php leads.php metrika.php telegram.php config.php installation.php bin/*.php public/*.php public/api/*.php tests/*.php; do
   php -l "$source" >/dev/null
 done
 node --check public/counter.js
 node --check public/leads.js
 node --check public/leads-admin.js
+node --check public/leads-table.js
 node tests/yandex_queue_test.mjs
 node --check public/slide-cookie.js
 node --check public/admin-theme-neu.js

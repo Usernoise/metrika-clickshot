@@ -51,7 +51,7 @@ try {
             && (int)$prior['expires_at'] > $now && hash_equals($document['hash'], $prior['document_hash'])
             && consent_ready($settings);
         $pdo->commit();
-        respond_json(200, ['ok' => true, 'valid' => (bool)$valid]);
+        respond_json(200, ['ok' => true, 'valid' => (bool)$valid, 'lead_key' => $valid ? ($prior['lead_key'] ?? '') : '']);
     }
     $method = input_string($input['method'] ?? '', 'method', 20);
     if (!in_array($method, ['slider', 'keyboard', 'link'], true)) throw new InvalidArgumentException('Некорректный способ выбора');
@@ -70,13 +70,14 @@ try {
     $pdo->prepare('INSERT OR IGNORE INTO consent_documents(site_id,document_hash,version,document_json,created_at) VALUES(?,?,?,?,?)')
         ->execute([$siteId, $document['hash'], $document['version'], json_encode($document, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $now]);
     $receipt = bin2hex(random_bytes(32));
+    $leadKey = $action === 'granted' && ($settings['lead_attribution'] || $settings['lead_telemetry']) ? lead_random_token() : null;
     $expires = $now + $settings['consent_days'] * 86400;
-    $pdo->prepare('INSERT INTO consent_receipts(site_id,receipt,document_hash,version,decision,method,created_at,expires_at,previous_receipt)
-        VALUES(?,?,?,?,?,?,?,?,?)')
-        ->execute([$siteId, $receipt, $document['hash'], $document['version'], $action, $method, $now, $expires, $prior ? $previous : null]);
-    prune_consent($pdo);
+    $pdo->prepare('INSERT INTO consent_receipts(site_id,receipt,document_hash,version,decision,method,created_at,expires_at,previous_receipt,lead_key)
+        VALUES(?,?,?,?,?,?,?,?,?,?)')
+        ->execute([$siteId, $receipt, $document['hash'], $document['version'], $action, $method, $now, $expires, $prior ? $previous : null, $leadKey]);
+    prune_consent($pdo, true);
     $pdo->commit();
-    respond_json(200, ['ok' => true, 'choice' => [
+    respond_json(200, ['ok' => true, 'lead_key' => $leadKey ?? '', 'choice' => [
         'format' => 1, 'decision' => $action, 'categories' => ['analytics' => $action === 'granted'],
         'receipt' => $receipt, 'version' => $document['version'], 'hash' => $document['hash'],
         'created_at' => $now * 1000, 'expires_at' => $expires * 1000,

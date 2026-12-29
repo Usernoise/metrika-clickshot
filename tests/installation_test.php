@@ -2,6 +2,9 @@
 declare(strict_types=1);
 require dirname(__DIR__) . '/installation.php';
 $cases = [
+    ['<script src="https://metrika.clickshot.ru/counter.js" data-id="abc"></script>', false],
+    ['<script src="https://metrika.clickshot.ru/counter.js?id=abc" data-id="def"></script>', false],
+    ['<script src="https://metrika.clickshot.ru/counter.js?id=def" data-id="abc"></script>', false],
     ['<script src="https://metrika.clickshot.ru/counter.js?id=abc"></script>', true],
     ['<!-- <script src="https://metrika.clickshot.ru/counter.js?id=abc"></script> -->', false],
     ['<script src="https://metrika.clickshot.ru/counter.js?id=abc-other"></script>', false],

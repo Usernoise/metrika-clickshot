@@ -48,7 +48,7 @@ try {
     $metaKeys = [
         'client_id', 'clientId', 'yclid', 'page_url', 'pageUrl', 'referrer', 'form_name', 'formName',
         'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term',
-        'contact_name', 'contact_phone', 'contact_email', 'fields',
+        'contact_name', 'contact_phone', 'contact_email', 'fields', 'form_id', 'formId', 'form_classes', 'formClasses', 'submission_id', 'lead_key', '_ym_uid', '_ym_yclid', 'url', 'formname',
     ];
     $fields = is_array($payload['fields'] ?? null) ? $payload['fields'] : [];
     foreach ($payload as $k => $v) {
@@ -59,10 +59,14 @@ try {
     }
 
     $input = [
+        'submission_id' => $payload['submission_id'] ?? '',
+        'lead_key' => $payload['lead_key'] ?? '',
         'client_id' => $payload['client_id'] ?? $payload['clientId'] ?? $payload['_ym_uid'] ?? '',
         'yclid' => $payload['yclid'] ?? $payload['_ym_yclid'] ?? '',
         'page_url' => $payload['page_url'] ?? $payload['pageUrl'] ?? $payload['url'] ?? '',
         'referrer' => $payload['referrer'] ?? '',
+        'form_id' => $payload['form_id'] ?? $payload['formId'] ?? '',
+        'form_classes' => $payload['form_classes'] ?? $payload['formClasses'] ?? '',
         'form_name' => $payload['form_name'] ?? $payload['formName'] ?? $payload['formname'] ?? 'Webhook',
         'utm_source' => $payload['utm_source'] ?? '',
         'utm_medium' => $payload['utm_medium'] ?? '',
@@ -76,12 +80,8 @@ try {
     ];
 
     $result = lead_create($siteId, $input, 'webhook');
-    if (!$result['duplicate'] && $result['lead']) {
-        try {
-            lead_notify_telegram($site, $result['lead'], lead_public_base_url());
-        } catch (Throwable $_) {
-        }
-    }
+    if (!empty($result['excluded'])) respond_json(200, ['ok'=>true,'captured'=>false,'excluded'=>true]);
+    lead_schedule_notification($site, $result);
 
     respond_json(201, [
         'ok' => true,
@@ -89,5 +89,6 @@ try {
         'id' => $result['lead']['id'] ?? null,
     ]);
 } catch (Throwable $e) {
+    error_log('ClickShot lead webhook: ' . $e::class);
     api_error($e);
 }

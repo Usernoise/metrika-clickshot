@@ -14,7 +14,7 @@ function app_config(): array
 require_once __DIR__ . '/consent.php';
 require_once __DIR__ . '/leads.php';
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 8;
 
 function db(bool $forMigration = false): PDO
 {
@@ -52,6 +52,17 @@ function db(bool $forMigration = false): PDO
     }
     $pdo = $connection;
     return $pdo;
+}
+
+function check_database_write(): void
+{
+    $pdo = db();
+    $pdo->beginTransaction();
+    try {
+        $pdo->exec('UPDATE sites SET is_active=is_active WHERE 0');
+    } finally {
+        $pdo->rollBack();
+    }
 }
 
 function migrate(PDO $pdo): void
@@ -301,11 +312,12 @@ function site_data_tables(): array
         'event_daily_stats', 'source_page_daily_stats', 'source_browser_daily_stats',
         'source_os_daily_stats', 'source_device_daily_stats', 'source_event_daily_stats',
         'campaign_daily_stats', 'ingest_budget', 'site_consent_settings', 'consent_documents', 'consent_receipts', 'consent_budget',
-        'site_lead_settings', 'leads', 'lead_budget', 'lead_auth_budget'];
+        'site_lead_settings', 'leads', 'lead_budget', 'lead_auth_budget', 'lead_uploads', 'lead_messages', 'lead_updates', 'lead_exclusions'];
 }
 
 function api_error(Throwable $error): never
 {
+    if ($error instanceof LeadConflict) respond_json(409, ['ok' => false, 'error' => $error->getMessage()]);
     if ($error instanceof InvalidArgumentException || $error instanceof JsonException) {
         respond_json(400, ['ok' => false, 'error' => $error->getMessage()]);
     }
@@ -393,9 +405,9 @@ function clean_path(mixed $value): string
             $segments[$index] = ':id';
             continue;
         }
-        $isEmail = filter_var($segment, FILTER_VALIDATE_EMAIL) !== false;
+        $isEmail = str_contains($segment, '@');
         $isUuid = preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i', $segment);
-        $isLongNumber = preg_match('/^\d{5,}$/', $segment);
+        $isLongNumber = preg_match('/\d{5,}/', $segment);
         $isPhone = preg_match('/^\+?[\d ().-]{10,}$/', $segment)
             && strlen(preg_replace('/\D/', '', $segment)) >= 10;
         // Длинные SEO-slug'и (например, nazvanie-kursa-s-podrobnym-opisaniem)
@@ -420,8 +432,10 @@ function site_by_id(string $siteId): ?array
         'SELECT s.*, cs.collect_pageviews, cs.collect_pages, cs.collect_referrers, cs.collect_visits, cs.collect_tech,
                 cs.slide_cookie_enabled, cs.slide_cookie_policy_url, cs.slide_cookie_param, cs.slide_cookie_key,
                 cs.slide_cookie_block_metrika, cs.slide_cookie_ym_counter, cs.slide_cookie_accent_color,
-                cs.slide_cookie_dark_color, cs.slide_cookie_accent_text_color, cs.slide_cookie_version
+                cs.slide_cookie_dark_color, cs.slide_cookie_accent_text_color, cs.slide_cookie_version,
+                ls.enabled AS leads_enabled, ls.collect_attribution, ls.collect_telemetry, ls.ym_counter AS lead_counter
          FROM sites s
+         LEFT JOIN site_lead_settings ls ON ls.site_id = s.id
          LEFT JOIN site_collection_settings cs ON cs.site_id = s.id
          WHERE s.id = :id AND s.is_active = 1'
     );
@@ -445,6 +459,9 @@ function site_by_id(string $siteId): ?array
 function slide_cookie_settings_from_row(array $row): array
 {
     return array_replace(consent_details((string)($row['id'] ?? $row['site_id'] ?? '')), [
+        'lead_attribution' => !empty($row['leads_enabled']) && !empty($row['collect_attribution']),
+        'lead_telemetry' => !empty($row['leads_enabled']) && !empty($row['collect_telemetry']),
+        'lead_counter' => (string)($row['lead_counter'] ?? ''),
         'enabled' => (bool)($row['slide_cookie_enabled'] ?? false),
         'policy_url' => (string)($row['slide_cookie_policy_url'] ?? ''),
         'param' => (string)($row['slide_cookie_param'] ?? 'always'),
@@ -671,8 +688,10 @@ function all_sites(): array
                 cs.collect_pages, cs.collect_referrers, cs.collect_visits, cs.collect_tech
                 , cs.slide_cookie_enabled, cs.slide_cookie_policy_url, cs.slide_cookie_param, cs.slide_cookie_key,
                 cs.slide_cookie_block_metrika, cs.slide_cookie_ym_counter, cs.slide_cookie_accent_color,
-                cs.slide_cookie_dark_color, cs.slide_cookie_accent_text_color, cs.slide_cookie_version
+                cs.slide_cookie_dark_color, cs.slide_cookie_accent_text_color, cs.slide_cookie_version,
+                ls.enabled AS leads_enabled, ls.collect_attribution, ls.collect_telemetry, ls.ym_counter AS lead_counter
          FROM sites s
+         LEFT JOIN site_lead_settings ls ON ls.site_id = s.id
          LEFT JOIN site_collection_settings cs ON cs.site_id = s.id
          ORDER BY s.created_at DESC'
     )->fetchAll();

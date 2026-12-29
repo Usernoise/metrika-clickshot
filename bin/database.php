@@ -3,12 +3,16 @@ declare(strict_types=1);
 
 require dirname(__DIR__) . '/lib.php';
 if (PHP_SAPI !== 'cli') exit(1);
+umask(0077);
 
 try {
     $command = $argv[1] ?? '';
     if ($command === 'migrate') {
         db(true);
         echo "Schema ready: " . SCHEMA_VERSION . PHP_EOL;
+    } elseif ($command === 'check') {
+        check_database_write();
+        echo "Schema and write check passed\n";
     } elseif ($command === 'backup') {
         $destination = $argv[2] ?? '';
         if ($destination === '' || file_exists($destination) || !is_dir(dirname($destination))) {
@@ -26,6 +30,18 @@ try {
         echo "Backup verified\n";
     } elseif ($command === 'prune-consent') {
         echo 'Deleted expired receipts: ' . prune_consent(db()) . PHP_EOL;
+    } elseif ($command === 'prune-leads') {
+        $days = filter_var(getenv('METRIKA_LEAD_RETENTION_DAYS'), FILTER_VALIDATE_INT, ['options'=>['min_range'=>1,'max_range'=>36500]]);
+        if (!$days) throw new InvalidArgumentException('Задайте срок хранения METRIKA_LEAD_RETENTION_DAYS');
+        $cutoff = time() - $days * 86400;
+        $pdo = db();
+        $pdo->beginTransaction();
+        $stmt = $pdo->prepare('DELETE FROM leads WHERE created_at < ?');
+        $stmt->execute([$cutoff]);
+        $pdo->prepare("DELETE FROM lead_uploads WHERE created_at < ? AND state NOT IN ('processing','sending')")->execute([$cutoff]);
+        $pdo->prepare('DELETE FROM lead_updates WHERE created_at < ?')->execute([time()-2*86400]);
+        $pdo->commit();
+        echo 'Deleted expired leads: ' . $stmt->rowCount() . PHP_EOL;
     } elseif ($command === 'audit') {
         // Counts only: never print stored paths, domains or secrets.
         $pdo = db();
@@ -38,7 +54,7 @@ try {
         }
         echo json_encode($report, JSON_PRETTY_PRINT) . PHP_EOL;
     } else {
-        throw new RuntimeException('Usage: php bin/database.php migrate | backup NEW_PATH | audit | prune-consent');
+        throw new RuntimeException('Usage: php bin/database.php migrate | check | backup NEW_PATH | audit | prune-consent | prune-leads');
     }
 } catch (Throwable $error) {
     fwrite(STDERR, $error->getMessage() . PHP_EOL);

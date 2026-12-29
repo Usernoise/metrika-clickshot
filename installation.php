@@ -26,8 +26,8 @@ function inspect_installation(string $html, string $siteId, string $collectorHos
         }
         if ($host !== strtolower($collectorHost) || ($url['path'] ?? '') !== '/counter.js') continue;
         parse_str($url['query'] ?? '', $query);
-        $id = $script->getAttribute('data-id') ?: ($query['id'] ?? '');
-        if ($id !== $siteId) continue;
+        $attribute = $script->getAttribute('data-id');
+        if (($query['id'] ?? '') !== $siteId || ($attribute !== '' && $attribute !== $siteId)) continue;
         $found = true;
         if ($script->hasAttribute('async') || $script->hasAttribute('defer')) $warnings[] = 'asynchronous_counter';
     }

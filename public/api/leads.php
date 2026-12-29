@@ -57,28 +57,18 @@ try {
             $scope = (string)($_GET['scope'] ?? 'qualified');
             $settings = lead_settings_raw($site['id']);
 
-            $where = ['site_id = ?'];
-            if ($scope === 'pending') {
-                $where[] = "ym_sync_status IN ('pending','error')";
-            } else {
-                $where[] = "status = 'qualified'";
+            if (!$settings['enabled'] || !$settings['collect_attribution']) {
+                respond_json(409, ['ok' => false, 'error' => 'Атрибуция заявок выключена']);
             }
-            $stmt = db()->prepare('SELECT * FROM leads WHERE ' . implode(' AND ', $where) . ' ORDER BY created_at DESC LIMIT 2000');
-            $stmt->execute([$site['id']]);
-            $rows = array_map(static function (array $row) use ($settings): array {
-                $lead = lead_format_row($row);
-                if ($lead['ym_sync_goal'] === '') {
-                    $lead['ym_sync_goal'] = $lead['status'] === 'junk'
-                        ? $settings['ym_junk_goal']
-                        : ($settings['ym_qualified_goal'] ?: 'qualified_lead');
-                }
-                return $lead;
-            }, $stmt->fetchAll());
-
-            $csv = lead_build_metrika_csv($rows, $idType);
+            $where = ['site_id=?', lead_grant_filter($site), "(ym_counter_id='' OR ym_counter_id=?)"];
+            $where[] = $scope === 'pending' ? "ym_sync_status IN ('pending','error') AND ym_job=''" : "status='qualified'";
+            $where[] = $idType === 'YCLID' ? "client_id='' AND yclid<>''" : "client_id<>''";
+            $stmt = db()->prepare('SELECT client_id,yclid,created_at,ym_sync_goal,price,currency FROM visible_leads AS leads WHERE '
+                . implode(' AND ', $where) . ' ORDER BY created_at DESC,id DESC');
+            $stmt->execute([$site['id'], lead_effective_ym_counter($site, $settings)]);
             header('Content-Type: text/csv; charset=utf-8');
             header('Content-Disposition: attachment; filename="metrika-offline-' . $site['id'] . '-' . strtolower($idType) . '.csv"');
-            echo $csv;
+            foreach (lead_metrika_csv($stmt, $idType, $settings['ym_qualified_goal']) as $line) echo $line;
             exit;
         }
 
@@ -97,9 +87,14 @@ try {
             'site' => ['id' => $site['id'], 'name' => $site['name']],
             'leads' => $result['leads'],
             'summary' => $result['summary'],
-            'patterns' => leads_patterns($site['id'], $patternScope),
+            'page' => $result['page'],
+            'exclusions' => lead_exclusions($site['id']),
+            'patterns' => ($_GET['patterns'] ?? '') === '0' ? null : leads_patterns($site['id'], $patternScope),
         ];
         if (!$isClientMode) {
+            $failures = db()->prepare("SELECT COUNT(*) FROM lead_messages m JOIN visible_leads l ON l.id=m.lead_id AND l.site_id=m.site_id WHERE m.site_id=? AND m.error<>''");
+            $failures->execute([$site['id']]);
+            $response['telegram_errors'] = (int)$failures->fetchColumn();
             $response['settings'] = lead_settings_for_admin($site['id']);
             $response['effective_ym_counter'] = lead_effective_ym_counter($site, lead_settings_raw($site['id']));
             $response['yandex_oauth_client_id'] = (string)(app_config()['yandex_oauth_client_id'] ?? '');
@@ -120,35 +115,29 @@ try {
         if ($leadId <= 0) {
             throw new InvalidArgumentException('Укажите ID заявки');
         }
+        if (!isset($input['version']) || !is_int($input['version'])) {
+            throw new LeadConflict('Для сохранения нужна актуальная версия заявки. Обновите страницу.');
+        }
         $lead = lead_update($site['id'], $leadId, $input);
 
-        // Update linked Telegram message if one exists.
-        if ($lead['telegram_chat_id'] !== '' && $lead['telegram_message_id'] > 0) {
-            $settings = lead_settings_raw($site['id']);
-            if ($settings['telegram_enabled'] && $settings['telegram_bot_token'] !== '') {
-                try {
-                    lead_telegram_api_call($settings['telegram_bot_token'], 'editMessageText', [
-                        'chat_id' => $lead['telegram_chat_id'],
-                        'message_id' => $lead['telegram_message_id'],
-                        'text' => lead_telegram_message_text($site, $lead),
-                        'parse_mode' => 'HTML',
-                        'disable_web_page_preview' => true,
-                        'reply_markup' => lead_telegram_keyboard($lead, lead_portal_url($settings, lead_public_base_url(), $site['id'])),
-                    ]);
-                } catch (Throwable $_) {
-                }
-            }
-        }
+        try { lead_notify_telegram($site, $lead, true); }
+        catch (Throwable $_) { error_log('ClickShot Telegram: update failed'); }
 
         $summary = leads_list($site['id'], ['limit' => 1])['summary'];
         respond_json(200, ['ok' => true, 'lead' => $lead, 'summary' => $summary]);
     }
 
     if ($method === 'POST') {
+        $input = json_input(16384);
+        if (($input['action'] ?? '') === 'form_exclusion') {
+            $target = $isClientMode ? $site : site_by_id(clean_site_id($input['site'] ?? ''));
+            if (!$target || (isset($input['site']) && $input['site'] !== $target['id'])) respond_json(403, ['ok'=>false]);
+            lead_set_exclusion($target['id'], $input);
+            respond_json(200, ['ok'=>true,'exclusions'=>lead_exclusions($target['id'])]);
+        }
         if ($isClientMode) {
             respond_json(403, ['ok' => false, 'error' => 'Действие доступно только администратору']);
         }
-        $input = json_input(16384);
         $siteId = clean_site_id($input['site'] ?? '');
         $site = site_by_id($siteId);
         if (!$site) {
@@ -157,7 +146,11 @@ try {
         $action = (string)($input['action'] ?? '');
 
         if ($action === 'sync_metrika') {
-            $onlyIds = is_array($input['lead_ids'] ?? null) ? array_map('intval', $input['lead_ids']) : null;
+            $onlyIds = array_key_exists('lead_ids', $input) ? $input['lead_ids'] : null;
+            if (array_key_exists('lead_ids', $input) && (!is_array($onlyIds) || !array_is_list($onlyIds)
+                || count($onlyIds) > 500 || array_filter($onlyIds, static fn($v) => !is_int($v) || $v < 1))) {
+                throw new InvalidArgumentException('Некорректный список заявок');
+            }
             $syncResult = lead_sync_metrika($siteId, $onlyIds);
             respond_json(200, $syncResult);
         }
@@ -176,6 +169,7 @@ try {
                 $settings['telegram_webhook_secret'] = lead_random_token(20);
                 save_lead_settings($siteId, $settings);
             }
+            lead_check_bot_owner($siteId, $settings['telegram_bot_token']);
             $baseUrl = lead_public_base_url();
             if ($baseUrl === '' || !str_starts_with($baseUrl, 'https://')) {
                 $customUrl = trim((string)($input['base_url'] ?? ''));

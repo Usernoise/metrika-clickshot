@@ -65,7 +65,8 @@ $sourceFilter = array_values(array_unique(array_filter(array_map(
     static fn($source) => trim((string)$source),
     explode(',', (string)($_GET['sources'] ?? ''))
 ))));
-$sourceFilter = array_slice($sourceFilter, 0, 50);
+if (!$site['collection']['referrers']) $sourceFilter = [];
+if (count($sourceFilter) > 100) respond_json(400, ['ok' => false, 'error' => 'Выберите до 100 источников или все']);
 
 $pdo = db();
 
@@ -156,7 +157,8 @@ if ($groupBy === 'week') {
 } else { // day
     foreach ($dailyMap as $d => $val) {
         $chartData[] = [
-            'label' => (new DateTimeImmutable($d))->format('d.m'),
+            'date' => $d,
+            'label' => (new DateTimeImmutable($d))->format($days > 365 ? 'd.m.Y' : 'd.m'),
             'pageviews' => $val['pageviews'],
             'visits' => $val['visits'],
         ];
@@ -273,7 +275,7 @@ $visits = array_sum(array_column($dailyMap, 'visits'));
 // Предыдущий период той же длины — база для дельт KPI в панели.
 // Отказы и UTM не хранятся по источникам, поэтому при фильтре по источникам
 // предыдущий период остаётся неизвестным, а не равным нулю.
-$previous = ['pageviews' => 0, 'visits' => 0, 'bounces' => null, 'bounce_rate' => null, 'depth' => 0];
+$previous = array_fill_keys(['pageviews','visits','bounces','bounce_rate','depth'], null);
 if (!$sourceFilter) {
     $prevTo = $fromDate->modify('-1 day');
     $prevFrom = $prevTo->modify('-' . ($days - 1) . ' days');
@@ -342,6 +344,7 @@ respond_json(200, [
     'period' => $days,
     'from' => $start,
     'to' => $end,
+    'today' => date('Y-m-d'),
     'group' => $groupBy,
     'totals' => [
         'pageviews' => $pageviews,
